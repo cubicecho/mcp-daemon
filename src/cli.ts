@@ -1,0 +1,224 @@
+import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
+import { startBridge } from './bridge.ts';
+import { ensureDaemon, type RunningServer, runServer, type ServeOptions, stopDaemon } from './daemon.ts';
+import { DAEMON_DEFAULTS, type DaemonSettings } from './defaults.ts';
+import { isAlive, RunMode, readState, statePaths } from './state.ts';
+
+/** The values of the app's own flags, as `parseArgs` gives them. */
+export type AppValues = Record<string, string | boolean | (string | boolean)[] | undefined>;
+
+/** What an app gives `runCli`. */
+export interface McpCliApp {
+  /** The bin's name, for the usage text. */
+  name: string;
+  /** The app's version: a daemon of another version is replaced by the next bridge. */
+  version: string;
+  /** The app's own flags (`--data-dir`, `--workspace`), passed on to a daemon the bridge starts. */
+  options?: ParseArgsOptionsConfig;
+  /**
+   * Where the lock, state file and log go. One state dir is one owner of the app's store, so it belongs with the
+   * data: two data dirs, two daemons.
+   */
+  stateDir(values: AppValues): string;
+  /** Starts the app's HTTP server. It must accept `bridgeToken` as a bearer credential on its MCP endpoint. */
+  serve(options: ServeOptions, values: AppValues): Promise<RunningServer>;
+  /** The MCP endpoint path a bridge forwards to; `/mcp` by default. */
+  endpoint?(values: AppValues): string;
+  settings?: Partial<DaemonSettings>;
+}
+
+/** The commands, as typed after the bin's name. */
+const Command = { Stdio: 'stdio', Serve: 'serve', Daemon: 'daemon', Help: 'help' } as const;
+/** What follows `daemon`. */
+const DaemonCommand = { Start: 'start', Stop: 'stop', Status: 'status', Run: 'run' } as const;
+
+/** The flags this package reads itself. */
+const OWN_OPTIONS = {
+  url: { type: 'string' },
+  key: { type: 'string' },
+  host: { type: 'string' },
+  port: { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+} as const satisfies ParseArgsOptionsConfig;
+
+/**
+ * Writes the usage text.
+ *
+ * @param app - The app, for its name.
+ * @returns Nothing.
+ */
+function printUsage(app: McpCliApp): void {
+  console.error(
+    [
+      `Usage: ${app.name} [command] [options]`,
+      '',
+      'Commands:',
+      '  stdio (default)  An MCP server on stdin/stdout, bridged to the local daemon, which it starts if needed',
+      '  serve            Run the HTTP server in the foreground (--host, --port)',
+      '  daemon start     Start the local daemon in the background',
+      '  daemon stop      Stop it',
+      '  daemon status    Say whether it runs, and where',
+      '',
+      'Bridge options:',
+      '  --url <url>      Bridge to this MCP endpoint instead of the local daemon',
+      '  --key <key>      The API key to send to --url',
+    ].join('\n'),
+  );
+}
+
+/**
+ * Turns the app's own flags back into arguments, to pass on to a daemon the bridge starts.
+ *
+ * @param app - The app, for its flags.
+ * @param values - Their values.
+ * @returns The arguments, such as `['--data-dir', '/data']`.
+ */
+function appArgs(app: McpCliApp, values: AppValues): string[] {
+  const args: string[] = [];
+  for (const name of Object.keys(app.options ?? {})) {
+    for (const value of [values[name] ?? []].flat()) {
+      if (value === true) {
+        args.push(`--${name}`);
+      } else if (typeof value === 'string') {
+        args.push(`--${name}`, value);
+      }
+    }
+  }
+  return args;
+}
+
+/**
+ * Runs the stdio bridge: to `--url` when given, else to the local daemon, started if need be.
+ *
+ * @param app - The app.
+ * @param values - Every flag's value.
+ * @returns The exit code, once stdin closes.
+ */
+async function runStdio(app: McpCliApp, values: AppValues): Promise<number> {
+  const url = typeof values.url === 'string' ? values.url : undefined;
+  const key = typeof values.key === 'string' ? values.key : undefined;
+  if (url !== undefined) {
+    const headers: Record<string, string> = key === undefined ? {} : { Authorization: `Bearer ${key}` };
+    const bridge = await startBridge({ url, headers });
+    await bridge.closed;
+    return 0;
+  }
+
+  const paths = statePaths(app.stateDir(values));
+  const script = process.argv[1];
+  if (script === undefined) {
+    throw new Error('Cannot tell which script to start the daemon from');
+  }
+  const command = [process.execPath, ...process.execArgv, script, Command.Daemon, DaemonCommand.Run];
+  const state = await ensureDaemon({
+    paths,
+    version: app.version,
+    command: [...command, ...appArgs(app, values)],
+    settings: app.settings,
+  });
+  const endpoint = app.endpoint?.(values) ?? DAEMON_DEFAULTS.mcpPath;
+  const bridge = await startBridge({
+    url: `${state.url}${endpoint}`,
+    headers: { Authorization: `Bearer ${state.token}` },
+  });
+  await bridge.closed;
+  return 0;
+}
+
+/**
+ * Parses a port flag.
+ *
+ * @param value - The flag's value.
+ * @returns The port, or undefined when the flag was not given.
+ */
+function parsePort(value: AppValues[string]): number | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const port = Number.parseInt(value, 10);
+  if (Number.isInteger(port) === false) {
+    throw new Error(`--port must be a number, not "${value}"`);
+  }
+  return port;
+}
+
+/**
+ * Runs the bin: picks the mode from the command and runs it.
+ *
+ * @param app - The app.
+ * @param [argv] - The arguments after the script.
+ * @returns The exit code.
+ */
+export async function runCli(app: McpCliApp, argv: string[] = process.argv.slice(2)): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    options: { ...app.options, ...OWN_OPTIONS },
+    allowPositionals: true,
+  });
+  const [command = Command.Stdio, subcommand] = positionals;
+  const paths = () => statePaths(app.stateDir(values));
+  const serve = (options: ServeOptions) => app.serve(options, values);
+
+  if (values.help === true || command === Command.Help) {
+    printUsage(app);
+    return 0;
+  }
+  if (command === Command.Stdio) {
+    return runStdio(app, values);
+  }
+  if (command === Command.Serve) {
+    return runServer({
+      paths: paths(),
+      version: app.version,
+      serve,
+      mode: RunMode.Serve,
+      host: typeof values.host === 'string' ? values.host : undefined,
+      port: parsePort(values.port),
+    });
+  }
+  if (command === Command.Daemon && subcommand === DaemonCommand.Run) {
+    return runServer({
+      paths: paths(),
+      version: app.version,
+      serve,
+      mode: RunMode.Daemon,
+      host: DAEMON_DEFAULTS.daemonHost,
+      port: 0,
+    });
+  }
+  if (command === Command.Daemon && subcommand === DaemonCommand.Start) {
+    const script = process.argv[1] ?? '';
+    const state = await ensureDaemon({
+      paths: paths(),
+      version: app.version,
+      command: [
+        process.execPath,
+        ...process.execArgv,
+        script,
+        Command.Daemon,
+        DaemonCommand.Run,
+        ...appArgs(app, values),
+      ],
+      settings: app.settings,
+    });
+    console.error(`${app.name} daemon ${state.version} is running as pid ${state.pid} at ${state.url}`);
+    return 0;
+  }
+  if (command === Command.Daemon && subcommand === DaemonCommand.Stop) {
+    const stopped = await stopDaemon(paths(), app.settings);
+    console.error(stopped === null ? 'No daemon is running' : `Stopped pid ${stopped.pid}`);
+    return 0;
+  }
+  if (command === Command.Daemon && subcommand === DaemonCommand.Status) {
+    const state = await readState(paths());
+    const isRunning = state !== null && isAlive(state.pid);
+    if (isRunning) {
+      console.error(`${state.mode} ${state.version}, pid ${state.pid}, at ${state.url}, since ${state.startedAt}`);
+    } else {
+      console.error('Not running');
+    }
+    return isRunning ? 0 : 1;
+  }
+  printUsage(app);
+  return 1;
+}

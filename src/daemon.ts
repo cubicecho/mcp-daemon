@@ -1,0 +1,217 @@
+import { spawn } from 'node:child_process';
+import { open, readFile } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { DAEMON_DEFAULTS, type DaemonSettings } from './defaults.ts';
+import {
+  acquireLock,
+  type DaemonState,
+  ensureStateDir,
+  isAlive,
+  newToken,
+  RunMode,
+  readState,
+  type StatePaths,
+  writeState,
+} from './state.ts';
+
+/** What the app's server is started with. */
+export interface ServeOptions {
+  /** `serve` in the foreground, or `daemon` detached. */
+  mode: RunMode;
+  /** The address to listen on; undefined lets the app choose (serve mode). */
+  host: string | undefined;
+  /** The port to listen on; 0 for any free one (daemon mode); undefined lets the app choose (serve mode). */
+  port: number | undefined;
+  /** A bearer token the app must accept as a credential on its MCP endpoint, for the bridges. */
+  bridgeToken: string;
+}
+
+/** The app's server, once it listens. */
+export interface RunningServer {
+  /** The port it took. */
+  port: number;
+  /** Stops it and closes the store. */
+  close(): Promise<void>;
+}
+
+/** Starts the app's HTTP server. */
+export type Serve = (options: ServeOptions) => Promise<RunningServer>;
+
+/** How a run of the server is set up. */
+export interface RunServerOptions {
+  paths: StatePaths;
+  version: string;
+  serve: Serve;
+  mode: RunMode;
+  host: string | undefined;
+  port: number | undefined;
+  /** Writes progress; stderr by default. */
+  log?: (line: string) => void;
+}
+
+/**
+ * Takes the lock, starts the app's server and records where it listens; then stays up until SIGTERM or SIGINT.
+ *
+ * @param options - The state dir, the app and how to listen.
+ * @returns The exit code: 0 after a clean stop, 1 when another live process holds the lock.
+ */
+export async function runServer(options: RunServerOptions): Promise<number> {
+  const log = options.log ?? ((line: string) => console.error(line));
+  const taken = await acquireLock(options.paths);
+  if ('heldBy' in taken) {
+    log(`Another process (pid ${taken.heldBy}) already owns ${options.paths.dir}. Stop it first.`);
+    return 1;
+  }
+  const { lock } = taken;
+  const bridgeToken = newToken();
+  let server: RunningServer;
+  try {
+    server = await options.serve({ mode: options.mode, host: options.host, port: options.port, bridgeToken });
+  } catch (error) {
+    await lock.release();
+    throw error;
+  }
+  const host = options.host === undefined || options.host === '0.0.0.0' ? DAEMON_DEFAULTS.daemonHost : options.host;
+  await writeState(options.paths, {
+    pid: process.pid,
+    url: `http://${host}:${server.port}`,
+    version: options.version,
+    token: bridgeToken,
+    mode: options.mode,
+    startedAt: new Date().toISOString(),
+  });
+  log(`${options.mode} running as pid ${process.pid} on port ${server.port} (state in ${options.paths.dir})`);
+
+  await new Promise<void>((resolve) => {
+    process.once('SIGTERM', resolve);
+    process.once('SIGINT', resolve);
+  });
+  log('Stopping');
+  await server.close().catch((error: unknown) => log(`The server did not close cleanly: ${String(error)}`));
+  await lock.release();
+  return 0;
+}
+
+/** How a bridge finds or starts the daemon. */
+export interface EnsureDaemonOptions {
+  paths: StatePaths;
+  version: string;
+  /** The command that runs `daemon run` for this app, as [file, ...args]. */
+  command: readonly string[];
+  settings?: Partial<DaemonSettings>;
+}
+
+/**
+ * Asks the server behind a state file whether it is up.
+ *
+ * @param state - The state file's contents.
+ * @param settings - The health path and timeout.
+ * @returns True when its process is alive and its server answers HTTP at all.
+ */
+async function isHealthy(state: DaemonState, settings: DaemonSettings): Promise<boolean> {
+  if (isAlive(state.pid) === false) {
+    return false;
+  }
+  try {
+    await fetch(`${state.url}${settings.healthPath}`, { signal: AbortSignal.timeout(settings.healthTimeoutMs) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads the end of the daemon's log, for an error message.
+ *
+ * @param paths - The state dir's files.
+ * @param lines - How many lines.
+ * @returns The last lines, or a note that there is no log.
+ */
+async function logTail(paths: StatePaths, lines: number): Promise<string> {
+  const text = await readFile(paths.log, 'utf8').catch(() => '');
+  return text === '' ? '(the log is empty)' : text.trimEnd().split('\n').slice(-lines).join('\n');
+}
+
+/**
+ * Starts `daemon run` detached, its output appended to the state dir's log.
+ *
+ * @param paths - The state dir's files.
+ * @param command - The command, as [file, ...args].
+ * @returns Nothing once spawned; the caller waits for the state file.
+ */
+async function spawnDetached(paths: StatePaths, command: readonly string[]): Promise<void> {
+  await ensureStateDir(paths);
+  const logFile = await open(paths.log, 'a');
+  const [file, ...args] = command;
+  if (file === undefined) {
+    throw new Error('No command to start the daemon with');
+  }
+  const child = spawn(file, args, { detached: true, stdio: ['ignore', logFile.fd, logFile.fd] });
+  child.unref();
+  await logFile.close();
+}
+
+/**
+ * Finds the server that owns the state dir, starting a daemon when there is none, and replacing one that runs
+ * another version.
+ *
+ * @param options - The state dir, this app's version and how to start it.
+ * @returns The running server's state.
+ *
+ * @remarks
+ * Two bridges starting at once may both spawn a daemon; the lock lets one of them run, the other exits, and both
+ * bridges find the one that won. A foreground `serve` that holds the lock is used as it is, whatever its version.
+ */
+export async function ensureDaemon(options: EnsureDaemonOptions): Promise<DaemonState> {
+  const settings = { ...DAEMON_DEFAULTS, ...options.settings };
+  const current = await readState(options.paths);
+  if (current !== null && (await isHealthy(current, settings))) {
+    const isStale = current.mode === RunMode.Daemon && current.version !== options.version;
+    if (isStale === false) {
+      return current;
+    }
+    console.error(`[mcp-daemon] replacing daemon ${current.version} with ${options.version}`);
+    await stopDaemon(options.paths, settings);
+  }
+
+  await spawnDetached(options.paths, options.command);
+  const deadline = Date.now() + settings.startTimeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(settings.pollIntervalMs);
+    const state = await readState(options.paths);
+    if (state !== null && (await isHealthy(state, settings))) {
+      return state;
+    }
+  }
+  const tail = await logTail(options.paths, settings.logTailLines);
+  throw new Error(
+    `The daemon did not start within ${settings.startTimeoutMs} ms. The end of ${options.paths.log}:\n${tail}`,
+  );
+}
+
+/**
+ * Stops the process that owns the state dir: SIGTERM, then SIGKILL if it does not exit in time.
+ *
+ * @param paths - The state dir's files.
+ * @param [settings] - How long to wait.
+ * @returns The state it stopped, or null when nothing was running.
+ */
+export async function stopDaemon(
+  paths: StatePaths,
+  settings: Partial<DaemonSettings> = {},
+): Promise<DaemonState | null> {
+  const { stopTimeoutMs, pollIntervalMs } = { ...DAEMON_DEFAULTS, ...settings };
+  const state = await readState(paths);
+  if (state === null || isAlive(state.pid) === false) {
+    return null;
+  }
+  process.kill(state.pid, 'SIGTERM');
+  const deadline = Date.now() + stopTimeoutMs;
+  while (isAlive(state.pid) && Date.now() < deadline) {
+    await sleep(pollIntervalMs);
+  }
+  if (isAlive(state.pid)) {
+    process.kill(state.pid, 'SIGKILL');
+  }
+  return state;
+}

@@ -1,0 +1,184 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+
+// The files a running server keeps in its state dir. One state dir is one database owner: whichever process holds
+// the lock is the only one that may open the app's store, and the state file tells bridges where it listens.
+
+/** Owner read and write only: the state file carries the bridge token. */
+const PRIVATE_FILE_MODE = 0o600;
+/** Owner only, for the state dir itself. */
+const PRIVATE_DIR_MODE = 0o700;
+/** Bytes of randomness in a bridge token. */
+const TOKEN_BYTES = 32;
+/** Hex characters of the key's hash that name its state dir. */
+const KEY_HASH_LENGTH = 12;
+
+/** What the process holding the lock writes once its server listens. */
+export interface DaemonState {
+  /** The process that owns the store. */
+  pid: number;
+  /** Where its HTTP server answers, from this machine. */
+  url: string;
+  /** The app version it runs, so a newer bridge can replace it. */
+  version: string;
+  /** The bearer token a bridge sends; the app accepts it as a credential. */
+  token: string;
+  /** How it was started. */
+  mode: RunMode;
+  /** When it started, as an ISO date. */
+  startedAt: string;
+}
+
+/** The two ways a server can hold the lock. */
+export const RunMode = { Serve: 'serve', Daemon: 'daemon' } as const;
+export type RunMode = (typeof RunMode)[keyof typeof RunMode];
+
+/** The files of one state dir. */
+export interface StatePaths {
+  dir: string;
+  lock: string;
+  state: string;
+  log: string;
+}
+
+/**
+ * Picks a state dir on this machine for one app and one store, under `$XDG_STATE_HOME` (else `~/.local/state`).
+ *
+ * @param appName - The app, as the folder under the state home.
+ * @param key - What tells its stores apart, such as the data dir's absolute path.
+ * @param [env] - The environment, for XDG_STATE_HOME.
+ * @returns `<state home>/<appName>/<hash of key>`.
+ *
+ * @remarks
+ * Never inside the data dir: that may be a network share, where a pid in a lock file means nothing, and an app may
+ * watch it for changes.
+ */
+export function defaultStateDir(appName: string, key: string, env: NodeJS.ProcessEnv = process.env): string {
+  const home = env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state');
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, KEY_HASH_LENGTH);
+  return path.join(home, appName, hash);
+}
+
+/**
+ * Names the files a state dir holds.
+ *
+ * @param dir - The state dir.
+ * @returns The lock, state and log file paths in it.
+ */
+export function statePaths(dir: string): StatePaths {
+  return {
+    dir,
+    lock: path.join(dir, 'daemon.lock'),
+    state: path.join(dir, 'daemon.json'),
+    log: path.join(dir, 'daemon.log'),
+  };
+}
+
+/**
+ * Makes the state dir, owner-only.
+ *
+ * @param paths - The state dir's files.
+ * @returns Nothing once it exists.
+ */
+export async function ensureStateDir(paths: StatePaths): Promise<void> {
+  await mkdir(paths.dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+}
+
+/**
+ * Tells whether a process is running.
+ *
+ * @param pid - The process id.
+ * @returns True when it exists, including one owned by another user.
+ */
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Makes a fresh bridge token.
+ *
+ * @returns A random, URL-safe token.
+ */
+export function newToken(): string {
+  return randomBytes(TOKEN_BYTES).toString('base64url');
+}
+
+/**
+ * Reads the state file.
+ *
+ * @param paths - The state dir's files.
+ * @returns The state, or null when there is none or it does not parse.
+ */
+export async function readState(paths: StatePaths): Promise<DaemonState | null> {
+  try {
+    return JSON.parse(await readFile(paths.state, 'utf8')) as DaemonState;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Writes the state file atomically, owner-only.
+ *
+ * @param paths - The state dir's files.
+ * @param state - What to write.
+ * @returns Nothing once it is in place.
+ */
+export async function writeState(paths: StatePaths, state: DaemonState): Promise<void> {
+  const temporary = `${paths.state}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: PRIVATE_FILE_MODE });
+  await rename(temporary, paths.state);
+}
+
+/** A held lock. */
+export interface Lock {
+  /** Gives the lock up and removes the state file with it. */
+  release(): Promise<void>;
+}
+
+/**
+ * Takes the state dir's lock, so this process alone owns the app's store.
+ *
+ * @param paths - The state dir's files.
+ * @returns The lock, or the pid of the live process that holds it.
+ *
+ * @remarks
+ * The lock is a file made with O_EXCL holding the owner's pid. A lock whose pid is dead was left by a crash, and is
+ * taken over.
+ */
+export async function acquireLock(paths: StatePaths): Promise<{ lock: Lock } | { heldBy: number }> {
+  await ensureStateDir(paths);
+  try {
+    const handle = await open(paths.lock, 'wx', PRIVATE_FILE_MODE);
+    await handle.writeFile(String(process.pid));
+    await handle.close();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw new Error(`Could not take the lock ${paths.lock}`, { cause: error });
+    }
+    const holder = Number.parseInt(await readFile(paths.lock, 'utf8').catch(() => ''), 10);
+    if (Number.isInteger(holder) && isAlive(holder)) {
+      return { heldBy: holder };
+    }
+    // A crashed owner's lock. Removed and taken again; if another process wins the retake, it holds the lock.
+    await rm(paths.lock, { force: true });
+    await rm(paths.state, { force: true });
+    return acquireLock(paths);
+  }
+
+  return {
+    lock: {
+      release: async () => {
+        await rm(paths.state, { force: true });
+        await rm(paths.lock, { force: true });
+      },
+    },
+  };
+}
