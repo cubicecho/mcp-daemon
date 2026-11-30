@@ -1,6 +1,6 @@
 {
   "name": "@cubicecho/mcp-daemon",
-  "version": "0.0.0-development",
+  "version": "0.1.1",
   "description": "One bin, three run modes for an MCP app: serve over HTTP, run as a local daemon, or act as a stdio MCP server that bridges to the daemon.",
   "keywords": [
     "mcp",
