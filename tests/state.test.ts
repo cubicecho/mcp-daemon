@@ -42,6 +42,18 @@ describe('the lock', () => {
     expect('lock' in (await acquireLock(paths))).toBe(true);
     expect(await readState(paths)).toBeNull();
   });
+
+  it("gives a crashed owner's lock to one of many that try at once", async () => {
+    await writeFile(paths.lock, String(DEAD_PID));
+    const taken = await Promise.all(Array.from({ length: 20 }, () => acquireLock(paths)));
+    expect(taken.filter((result) => 'lock' in result)).toHaveLength(1);
+  });
+
+  it('goes on past a takeover that crashed half way', async () => {
+    await writeFile(paths.lock, String(DEAD_PID));
+    await writeFile(`${paths.lock}.takeover`, String(DEAD_PID));
+    expect('lock' in (await acquireLock(paths))).toBe(true);
+  });
 });
 
 describe('defaultStateDir', () => {

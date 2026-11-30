@@ -1,7 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { DAEMON_DEFAULTS } from './defaults.ts';
 
 // The files a running server keeps in its state dir. One state dir is one database owner: whichever process holds
 // the lock is the only one that may open the app's store, and the state file tells bridges where it listens.
@@ -12,6 +14,8 @@ const PRIVATE_FILE_MODE = 0o600;
 const PRIVATE_DIR_MODE = 0o700;
 /** Bytes of randomness in a bridge token. */
 const TOKEN_BYTES = 32;
+/** Bytes of randomness in the name of a lock file being written. */
+const CLAIM_NAME_BYTES = 6;
 /** Hex characters of the key's hash that name its state dir. */
 const KEY_HASH_LENGTH = 12;
 
@@ -144,35 +148,99 @@ export interface Lock {
 }
 
 /**
+ * Makes a file holding this process's pid, unless it exists.
+ *
+ * @param file - The file to make.
+ * @returns True when this call made it.
+ *
+ * @remarks
+ * Written aside and hard-linked into place, so nobody ever reads the file before the pid is in it.
+ */
+async function claim(file: string): Promise<boolean> {
+  const temporary = `${file}.${process.pid}.${randomBytes(CLAIM_NAME_BYTES).toString('hex')}.tmp`;
+  await writeFile(temporary, String(process.pid), { mode: PRIVATE_FILE_MODE });
+  try {
+    await link(temporary, file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      return false;
+    }
+    throw new Error(`Could not take the lock ${file}`, { cause: error });
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+/**
+ * Reads which live process a lock file names.
+ *
+ * @param file - The lock file.
+ * @returns Its pid, or null when there is no file or its process is gone.
+ */
+async function liveHolder(file: string): Promise<number | null> {
+  const holder = Number.parseInt(await readFile(file, 'utf8').catch(() => ''), 10);
+  return Number.isInteger(holder) && isAlive(holder) ? holder : null;
+}
+
+/**
+ * Names the live process that owns the state dir.
+ *
+ * @param paths - The state dir's files.
+ * @returns Its pid, or null when nobody owns it.
+ */
+export function lockHolder(paths: StatePaths): Promise<number | null> {
+  return liveHolder(paths.lock);
+}
+
+/**
+ * Removes a lock a crashed owner left, and its state file.
+ *
+ * @param paths - The state dir's files.
+ * @returns Nothing; the caller tries for the lock again.
+ *
+ * @remarks
+ * Only the holder of the takeover file removes a lock, and it looks again first. Without that, a process that read
+ * the dead owner's pid could remove the lock another process has since taken, and both would open the store.
+ */
+async function removeDeadLock(paths: StatePaths): Promise<void> {
+  const takeover = `${paths.lock}.takeover`;
+  const isMine = await claim(takeover);
+  if (isMine === false) {
+    if ((await liveHolder(takeover)) === null) {
+      await rm(takeover, { force: true });
+    }
+    await sleep(DAEMON_DEFAULTS.pollIntervalMs);
+    return;
+  }
+  try {
+    if ((await liveHolder(paths.lock)) === null) {
+      await rm(paths.state, { force: true });
+      await rm(paths.lock, { force: true });
+    }
+  } finally {
+    await rm(takeover, { force: true });
+  }
+}
+
+/**
  * Takes the state dir's lock, so this process alone owns the app's store.
  *
  * @param paths - The state dir's files.
  * @returns The lock, or the pid of the live process that holds it.
  *
  * @remarks
- * The lock is a file made with O_EXCL holding the owner's pid. A lock whose pid is dead was left by a crash, and is
- * taken over.
+ * A lock whose pid is dead was left by a crash, and is taken over.
  */
 export async function acquireLock(paths: StatePaths): Promise<{ lock: Lock } | { heldBy: number }> {
   await ensureStateDir(paths);
-  try {
-    const handle = await open(paths.lock, 'wx', PRIVATE_FILE_MODE);
-    await handle.writeFile(String(process.pid));
-    await handle.close();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-      throw new Error(`Could not take the lock ${paths.lock}`, { cause: error });
+  while ((await claim(paths.lock)) === false) {
+    const heldBy = await lockHolder(paths);
+    if (heldBy !== null) {
+      return { heldBy };
     }
-    const holder = Number.parseInt(await readFile(paths.lock, 'utf8').catch(() => ''), 10);
-    if (Number.isInteger(holder) && isAlive(holder)) {
-      return { heldBy: holder };
-    }
-    // A crashed owner's lock. Removed and taken again; if another process wins the retake, it holds the lock.
-    await rm(paths.lock, { force: true });
-    await rm(paths.state, { force: true });
-    return acquireLock(paths);
+    await removeDeadLock(paths);
   }
-
   return {
     lock: {
       release: async () => {

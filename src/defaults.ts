@@ -17,6 +17,14 @@ export interface DaemonSettings {
   mcpPath: string;
   /** The address a detached daemon listens on: loopback only. */
   daemonHost: string;
+  /** How often a bridge looks whether the daemon it talks to is still the one running. */
+  watchIntervalMs: number;
+  /** How long a new daemon may take to answer the handshake a bridge repeats on reconnecting. */
+  handshakeTimeoutMs: number;
+  /** How many times a request lost with its connection is sent again before the client gets an error. */
+  maxResends: number;
+  /** How long a bridge waits, after one request is refused, for those sent with it to be refused too. */
+  refusalGraceMs: number;
   /** How many lines of the daemon's log a failed start prints. */
   logTailLines: number;
 }
@@ -29,5 +37,9 @@ export const DAEMON_DEFAULTS: Readonly<DaemonSettings> = Object.freeze({
   healthPath: '/healthz',
   mcpPath: '/mcp',
   daemonHost: '127.0.0.1',
+  watchIntervalMs: 1000,
+  handshakeTimeoutMs: 10_000,
+  maxResends: 1,
+  refusalGraceMs: 50,
   logTailLines: 20,
 });

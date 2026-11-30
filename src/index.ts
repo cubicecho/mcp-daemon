@@ -1,6 +1,13 @@
 // One bin, three run modes for an MCP app: `serve` (HTTP, foreground), `daemon` (the same server, detached, owning
 // the app's store) and `stdio` (the default: a thin MCP-over-stdio bridge to the daemon, which it starts if needed).
-export { type Bridge, type BridgeEnds, type BridgeTarget, startBridge } from './bridge.ts';
+export {
+  type Bridge,
+  type BridgeEnds,
+  type BridgeOptions,
+  type BridgeSource,
+  type BridgeTarget,
+  startBridge,
+} from './bridge.ts';
 export { type AppValues, type McpCliApp, runCli } from './cli.ts';
 export {
   type EnsureDaemonOptions,
