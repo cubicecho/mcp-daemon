@@ -53,19 +53,26 @@ An MCP client config then runs the bin with no command:
 
 ## How it works
 
-- **A lock per state dir.** `serve` and the daemon both take `daemon.lock` (an O_EXCL file holding the pid) before
-  starting the app, so a foreground `serve` and a daemon cannot both open the store. A dead owner's lock is taken
-  over.
+- **A lock per state dir.** `serve` and the daemon both take `daemon.lock` (a file holding the pid, hard-linked into
+  place) before starting the app, so a foreground `serve` and a daemon cannot both open the store. A dead owner's lock
+  is taken over, by one process at a time.
 - **A state file.** Once the server listens, `daemon.json` records its pid, URL, version, mode and a random bridge
   token. It is written owner-only (0600) in an owner-only dir.
 - **Finding or starting the daemon.** A bridge reads the state file and checks the process is alive and its server
   answers HTTP (any status). If not, it spawns `daemon run` detached, its output appended to `daemon.log`, and waits
-  for the state file. Two bridges starting at once both spawn; the lock lets one run and the other exit.
-- **Upgrades.** A bridge whose version differs from a running daemon's stops it and starts its own. A foreground
-  `serve` is used as it is.
+  for the state file. Two bridges starting at once both spawn; the lock lets one run and the other exit. An owner that
+  is shutting down is waited for, and a start that fails is reported at once with the end of the log.
+- **Upgrades.** A new session whose version differs from a running daemon's stops it and starts its own. Sessions
+  already running move to the new daemon and never replace one. A foreground `serve` is used as it is.
 - **The bridge** passes JSON-RPC messages unchanged between the SDK's stdio server transport and its streamable HTTP
   client transport, setting the negotiated protocol version on the HTTP side. Server-to-client notifications reach
   the client through the HTTP side's SSE stream when the app serves live sessions.
+- **Reconnecting.** When the daemon crashes, stops or is replaced, the bridge connects to the next one and repeats the
+  client's handshake, resource subscriptions and log level, then sends `list_changed` and resource updates so the
+  client fetches again. It looks at the state file every second, and an idle bridge starts nothing: after `daemon
+  stop`, the next request does. Requests under way are sent again once, except a tool call the daemon may have taken:
+  the client gets an error, because the call may have had its effect. With `--url`, a bridge reconnects when a send
+  fails.
 
 `defaultStateDir(app, key)` puts the state dir under `$XDG_STATE_HOME` (else `~/.local/state`), named by a hash of
 the key. Keep it out of the data dir: that may be a network share, where a pid in a lock file means nothing.
@@ -75,5 +82,6 @@ The timeouts and paths are in `DAEMON_DEFAULTS`; override any of them with `sett
 ## Not yet
 
 - The daemon runs until `daemon stop`; it does not exit when idle.
-- A bridge whose daemon dies mid-session does not reconnect; the client sees failed requests and restarts the server.
+- With `--url`, a server lost while a request is under way is not noticed until the next send.
+- After a crash, whichever session sends first starts its own version of the daemon, which may be the older one.
 - Windows is untested (detached spawn and signals differ).

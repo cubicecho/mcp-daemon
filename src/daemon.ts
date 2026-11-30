@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { open, readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DAEMON_DEFAULTS, type DaemonSettings } from './defaults.ts';
@@ -7,12 +7,16 @@ import {
   type DaemonState,
   ensureStateDir,
   isAlive,
+  lockHolder,
   newToken,
   RunMode,
   readState,
   type StatePaths,
   writeState,
 } from './state.ts';
+
+/** A daemon's exit code when another live process owns the store, told apart from a start that failed. */
+const LOCK_HELD_EXIT_CODE = 75;
 
 /** What the app's server is started with. */
 export interface ServeOptions {
@@ -53,14 +57,15 @@ export interface RunServerOptions {
  * Takes the lock, starts the app's server and records where it listens; then stays up until SIGTERM or SIGINT.
  *
  * @param options - The state dir, the app and how to listen.
- * @returns The exit code: 0 after a clean stop, 1 when another live process holds the lock.
+ * @returns The exit code: 0 after a clean stop; when another live process holds the lock, 1 in serve mode and
+ * 75 in daemon mode.
  */
 export async function runServer(options: RunServerOptions): Promise<number> {
   const log = options.log ?? ((line: string) => console.error(line));
   const taken = await acquireLock(options.paths);
   if ('heldBy' in taken) {
     log(`Another process (pid ${taken.heldBy}) already owns ${options.paths.dir}. Stop it first.`);
-    return 1;
+    return options.mode === RunMode.Daemon ? LOCK_HELD_EXIT_CODE : 1;
   }
   const { lock } = taken;
   const bridgeToken = newToken();
@@ -98,6 +103,12 @@ export interface EnsureDaemonOptions {
   version: string;
   /** The command that runs `daemon run` for this app, as [file, ...args]. */
   command: readonly string[];
+  /**
+   * Whether a daemon of another version is stopped and replaced.
+   *
+   * @defaultValue true
+   */
+  isReplacing?: boolean;
   settings?: Partial<DaemonSettings>;
 }
 
@@ -137,9 +148,9 @@ async function logTail(paths: StatePaths, lines: number): Promise<string> {
  *
  * @param paths - The state dir's files.
  * @param command - The command, as [file, ...args].
- * @returns Nothing once spawned; the caller waits for the state file.
+ * @returns The process; the caller waits for the state file.
  */
-async function spawnDetached(paths: StatePaths, command: readonly string[]): Promise<void> {
+async function spawnDetached(paths: StatePaths, command: readonly string[]): Promise<ChildProcess> {
   await ensureStateDir(paths);
   const logFile = await open(paths.log, 'a');
   const [file, ...args] = command;
@@ -147,8 +158,20 @@ async function spawnDetached(paths: StatePaths, command: readonly string[]): Pro
     throw new Error('No command to start the daemon with');
   }
   const child = spawn(file, args, { detached: true, stdio: ['ignore', logFile.fd, logFile.fd] });
+  child.on('error', (error) => console.error(`[mcp-daemon] could not start ${file}: ${error.message}`));
   child.unref();
   await logFile.close();
+  return child;
+}
+
+/**
+ * Tells whether a process this one started has ended, or never started.
+ *
+ * @param child - The process.
+ * @returns True once it has.
+ */
+function hasExited(child: ChildProcess): boolean {
+  return child.pid === undefined || child.exitCode !== null || child.signalCode !== null;
 }
 
 /**
@@ -160,13 +183,14 @@ async function spawnDetached(paths: StatePaths, command: readonly string[]): Pro
  *
  * @remarks
  * Two bridges starting at once may both spawn a daemon; the lock lets one of them run, the other exits, and both
- * bridges find the one that won. A foreground `serve` that holds the lock is used as it is, whatever its version.
+ * bridges find the one that won. An owner that is shutting down is waited for. A foreground `serve` that holds the lock is used as it is, whatever its version.
  */
 export async function ensureDaemon(options: EnsureDaemonOptions): Promise<DaemonState> {
   const settings = { ...DAEMON_DEFAULTS, ...options.settings };
   const current = await readState(options.paths);
   if (current !== null && (await isHealthy(current, settings))) {
-    const isStale = current.mode === RunMode.Daemon && current.version !== options.version;
+    const isStale =
+      options.isReplacing !== false && current.mode === RunMode.Daemon && current.version !== options.version;
     if (isStale === false) {
       return current;
     }
@@ -174,19 +198,26 @@ export async function ensureDaemon(options: EnsureDaemonOptions): Promise<Daemon
     await stopDaemon(options.paths, settings);
   }
 
-  await spawnDetached(options.paths, options.command);
   const deadline = Date.now() + settings.startTimeoutMs;
+  let child: ChildProcess | null = null;
   while (Date.now() < deadline) {
-    await sleep(settings.pollIntervalMs);
     const state = await readState(options.paths);
     if (state !== null && (await isHealthy(state, settings))) {
       return state;
     }
+    const hasFailed = child !== null && hasExited(child) && child.exitCode !== LOCK_HELD_EXIT_CODE;
+    if (hasFailed) {
+      break;
+    }
+    const isSpawnDue = (child === null || hasExited(child)) && (await lockHolder(options.paths)) === null;
+    if (isSpawnDue) {
+      child = await spawnDetached(options.paths, options.command);
+    }
+    await sleep(settings.pollIntervalMs);
   }
   const tail = await logTail(options.paths, settings.logTailLines);
-  throw new Error(
-    `The daemon did not start within ${settings.startTimeoutMs} ms. The end of ${options.paths.log}:\n${tail}`,
-  );
+  const problem = child !== null && hasExited(child) ? 'exited' : `did not start within ${settings.startTimeoutMs} ms`;
+  throw new Error(`The daemon ${problem}. The end of ${options.paths.log}:\n${tail}`);
 }
 
 /**

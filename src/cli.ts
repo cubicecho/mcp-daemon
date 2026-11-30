@@ -1,8 +1,8 @@
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
-import { startBridge } from './bridge.ts';
+import { type BridgeTarget, startBridge } from './bridge.ts';
 import { ensureDaemon, type RunningServer, runServer, type ServeOptions, stopDaemon } from './daemon.ts';
 import { DAEMON_DEFAULTS, type DaemonSettings } from './defaults.ts';
-import { isAlive, RunMode, readState, statePaths } from './state.ts';
+import { type DaemonState, isAlive, RunMode, readState, statePaths } from './state.ts';
 
 /** The values of the app's own flags, as `parseArgs` gives them. */
 export type AppValues = Record<string, string | boolean | (string | boolean)[] | undefined>;
@@ -88,6 +88,21 @@ function appArgs(app: McpCliApp, values: AppValues): string[] {
 }
 
 /**
+ * Builds the command that runs the daemon.
+ *
+ * @param app - The app.
+ * @param values - Every flag's value.
+ * @returns The command, as [file, ...args].
+ */
+function daemonCommand(app: McpCliApp, values: AppValues): string[] {
+  const script = process.argv[1];
+  if (script === undefined) {
+    throw new Error('Cannot tell which script to start the daemon from');
+  }
+  return [process.execPath, ...process.execArgv, script, Command.Daemon, DaemonCommand.Run, ...appArgs(app, values)];
+}
+
+/**
  * Runs the stdio bridge: to `--url` when given, else to the local daemon, started if need be.
  *
  * @param app - The app.
@@ -105,21 +120,28 @@ async function runStdio(app: McpCliApp, values: AppValues): Promise<number> {
   }
 
   const paths = statePaths(app.stateDir(values));
-  const script = process.argv[1];
-  if (script === undefined) {
-    throw new Error('Cannot tell which script to start the daemon from');
-  }
-  const command = [process.execPath, ...process.execArgv, script, Command.Daemon, DaemonCommand.Run];
-  const state = await ensureDaemon({
+  const ensureOptions = {
     paths,
     version: app.version,
-    command: [...command, ...appArgs(app, values)],
+    command: daemonCommand(app, values),
     settings: app.settings,
-  });
+  };
   const endpoint = app.endpoint?.(values) ?? DAEMON_DEFAULTS.mcpPath;
-  const bridge = await startBridge({
+  const targetOf = (state: DaemonState): BridgeTarget => ({
     url: `${state.url}${endpoint}`,
     headers: { Authorization: `Bearer ${state.token}` },
+  });
+  const bridge = await startBridge(targetOf(await ensureDaemon(ensureOptions)), {
+    source: {
+      // Only a new session replaces another version's daemon. If running sessions did too, the old and the new
+      // version's would keep replacing each other's.
+      connect: async () => targetOf(await ensureDaemon({ ...ensureOptions, isReplacing: false })),
+      find: async () => {
+        const state = await readState(paths);
+        return state !== null && isAlive(state.pid) ? targetOf(state) : null;
+      },
+    },
+    settings: app.settings,
   });
   await bridge.closed;
   return 0;
@@ -187,18 +209,10 @@ export async function runCli(app: McpCliApp, argv: string[] = process.argv.slice
     });
   }
   if (command === Command.Daemon && subcommand === DaemonCommand.Start) {
-    const script = process.argv[1] ?? '';
     const state = await ensureDaemon({
       paths: paths(),
       version: app.version,
-      command: [
-        process.execPath,
-        ...process.execArgv,
-        script,
-        Command.Daemon,
-        DaemonCommand.Run,
-        ...appArgs(app, values),
-      ],
+      command: daemonCommand(app, values),
       settings: app.settings,
     });
     console.error(`${app.name} daemon ${state.version} is running as pid ${state.pid} at ${state.url}`);

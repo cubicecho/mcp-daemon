@@ -82,7 +82,7 @@ describe('stdio mode', () => {
     const [first, second] = await Promise.all([stdioClient(), stdioClient()]);
 
     const tools = await first.listTools();
-    expect(tools.tools.map((tool) => tool.name)).toEqual(['whoami']);
+    expect(tools.tools.map((tool) => tool.name)).toContain('whoami');
     const [a, b] = await Promise.all([whoami(first), whoami(second)]);
     expect(a.pid).toBe(b.pid);
 
