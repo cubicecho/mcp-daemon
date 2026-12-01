@@ -71,7 +71,7 @@ async function linuxStart(pid: number): Promise<string | null> {
  * Reads when a process started, from macOS's `ps`.
  *
  * @param pid - The process id.
- * @returns The state's letter and the start time, to the second; null when it has ended. Rejects when `ps` cannot tell.
+ * @returns The start time, to the second; null when it has ended. Rejects when `ps` cannot tell.
  */
 async function macStart(pid: number): Promise<string | null> {
   const { stdout } = await run('/bin/ps', ['-o', 'stat=,lstart=', '-p', String(pid)], { env: PS_ENV });
