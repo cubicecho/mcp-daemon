@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { open, readFile } from 'node:fs/promises';
+import { isIPv6 } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DAEMON_DEFAULTS, type DaemonSettings } from './defaults.ts';
 import { ownProcess, Presence, type ProcessId, presenceOf } from './process.ts';
@@ -21,6 +22,12 @@ import {
 
 /** A daemon's exit code when it may not own the store: another process does, or a stop ended its start. */
 const NOT_OWNER_EXIT_CODE = 75;
+/** Every IPv4 address, as a server listens on them. */
+const ANY_IPV4 = '0.0.0.0';
+/** Every address, IPv4 included, as a URL writes it. */
+const ANY_IPV6 = '[::]';
+/** This machine, as a URL writes it. */
+const LOOPBACK_IPV6 = '[::1]';
 /** Tells a daemon the epoch its start began in, when that was before its process did. */
 const EPOCH_VARIABLE = 'MCP_DAEMON_EPOCH';
 
@@ -80,6 +87,25 @@ function adviceOn(holder: LockHolder, paths: StatePaths): string {
   return holder.isProven
     ? 'Stop it first.'
     : `This platform cannot tell whether that process took the lock. If it did not, delete ${paths.lock}.`;
+}
+
+/**
+ * Says how a process on this machine reaches a server, for use in a URL.
+ *
+ * @param host - The address it listens on; undefined when the app chose it.
+ * @returns The same address, or a loopback one when it listens on every address.
+ */
+function reachableHost(host: string | undefined): string {
+  if (!host || host === ANY_IPV4) {
+    return DAEMON_DEFAULTS.daemonHost;
+  }
+  if (isIPv6(host) === false) {
+    return host;
+  }
+  const url = `http://[${host}]`;
+  // A URL cannot hold an address with a zone, such as fe80::1%eth0.
+  const bracketed = URL.canParse(url) ? new URL(url).hostname : `[${host}]`;
+  return bracketed === ANY_IPV6 ? LOOPBACK_IPV6 : bracketed;
 }
 
 /**
@@ -157,10 +183,9 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   }
   const isOwner = (await lock.isLost()) === false;
   if (isOwner) {
-    const host = options.host === undefined || options.host === '0.0.0.0' ? DAEMON_DEFAULTS.daemonHost : options.host;
     await writeState(options.paths, {
       ...(await ownProcess()),
-      url: `http://${host}:${server.port}`,
+      url: `http://${reachableHost(options.host)}:${server.port}`,
       version: options.version,
       token: bridgeToken,
       mode: options.mode,

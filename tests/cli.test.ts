@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -18,6 +18,9 @@ const PERMISSION_BITS = 0o777;
 
 /** How long a refusal may take before the server counts as started. */
 const REFUSED_WITHIN_MS = 15_000;
+
+/** How long a server may take to start. */
+const STARTED_WITHIN = { timeout: 20_000 };
 
 let stateDir: string;
 
@@ -167,6 +170,38 @@ describe("the app's settings", () => {
     expect(failure.message.includes('Could not reach the server')).toBe(isResent);
     expect(failure.message).toContain('fetch failed');
     await client.close();
+  });
+});
+
+describe('--host', () => {
+  const hasIpv6 = Object.values(networkInterfaces()).some((addresses) =>
+    addresses?.some(({ address }) => address === '::1'),
+  );
+  const hosts = [
+    { host: '127.0.0.1', origin: 'http://127.0.0.1' },
+    { host: '0.0.0.0', origin: 'http://127.0.0.1' },
+    ...(hasIpv6
+      ? [
+          { host: '::1', origin: 'http://[::1]' },
+          { host: '::', origin: 'http://[::1]' },
+          { host: '0:0::0', origin: 'http://[::1]' },
+        ]
+      : []),
+  ];
+
+  it.each(hosts)('$host is reached by a session at $origin', async ({ host, origin }) => {
+    const serving = bin(['serve', '--host', host]);
+    const state = await vi.waitFor(async () => {
+      const found = await readState(statePaths(stateDir));
+      expect(found).not.toBeNull();
+      return found;
+    }, STARTED_WITHIN);
+    expect(state?.url.startsWith(`${origin}:`)).toBe(true);
+    const client = await stdioClient({ ECHO_APP_SETTINGS: '{"startTimeoutMs":3000}' });
+    expect((await whoami(client)).pid).toBe(state?.pid);
+    await client.close();
+    await bin(['daemon', 'stop']);
+    expect((await serving).code).toBe(0);
   });
 });
 

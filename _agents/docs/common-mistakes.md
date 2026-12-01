@@ -15,7 +15,6 @@ Mistakes that type-check and mostly fail silently, each with what happens and th
 - [runCli as a subcommand of a larger bin](#runcli-as-a-subcommand-of-a-larger-bin)
 - [App flags named like the package's](#app-flags-named-like-the-packages)
 - [Dropping the exit code](#dropping-the-exit-code)
-- [Serving on an IPv6 address](#serving-on-an-ipv6-address)
 - [Answering 400 to an unknown session](#answering-400-to-an-unknown-session)
 
 ## Opening the store outside serve
@@ -107,10 +106,6 @@ With `runCli(app, process.argv.slice(3))` behind `my-app mcp`, the bridge spawns
 ## Dropping the exit code
 
 `await runCli(app)` without `process.exit` exits 0 for `daemon status` when nothing runs. Pass the code on: `process.exit(await runCli(app))`.
-
-## Serving on an IPv6 address
-
-With `serve --host ::` or `--host ::1`, the URL in the state file has no brackets, so sessions can't reach the server and time out. Use `--host 0.0.0.0` or `127.0.0.1`.
 
 ## Answering 400 to an unknown session
 
