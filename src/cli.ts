@@ -53,6 +53,9 @@ const Command = { Stdio: 'stdio', Serve: 'serve', Daemon: 'daemon', Help: 'help'
 /** What follows `daemon`. */
 const DaemonCommand = { Start: 'start', Stop: 'stop', Status: 'status', Run: 'run' } as const;
 
+/** The highest port there is. */
+const MAX_PORT = 65_535;
+
 /** The flags this package reads itself. */
 const OWN_OPTIONS = {
   url: { type: 'string' },
@@ -184,14 +187,16 @@ async function runStdio(app: McpCliApp, values: AppValues): Promise<number> {
  *
  * @param value - The flag's value.
  * @returns The port, or undefined when the flag was not given.
+ * @throws If the value is no port.
  */
 function parsePort(value: AppValues[string]): number | undefined {
   if (typeof value !== 'string') {
     return undefined;
   }
-  const port = Number.parseInt(value, 10);
-  if (Number.isInteger(port) === false) {
-    throw new Error(`--port must be a number, not "${value}"`);
+  const port = Number(value);
+  const isPort = /^\d+$/.test(value) && port <= MAX_PORT;
+  if (isPort === false) {
+    throw new Error(`--port must be a whole number from 0 to ${MAX_PORT}, such as 3000, not "${value}"`);
   }
   return port;
 }

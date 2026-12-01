@@ -16,6 +16,9 @@ const PRIVATE_FILE_MODE = 0o600;
 /** The permission bits of a file mode. */
 const PERMISSION_BITS = 0o777;
 
+/** How long a refusal may take before the server counts as started. */
+const REFUSED_WITHIN_MS = 15_000;
+
 let stateDir: string;
 
 /**
@@ -131,6 +134,15 @@ describe("the app's flags", () => {
     const { pid } = (await readState(statePaths(stateDir))) ?? { pid: 0 };
     const { stdout } = await run('ps', ['-o', 'args=', '-ww', '-p', String(pid)]);
     expect(stdout).toContain(flags.join(' '));
+  });
+});
+
+describe('--port', () => {
+  it.each(['3458x', '-1', '1.5', '65536', ''])('refuses "%s"', async (port) => {
+    const serve = run(process.execPath, [APP, 'serve', `--port=${port}`, '--state-dir', stateDir], {
+      timeout: REFUSED_WITHIN_MS,
+    });
+    await expect(serve).rejects.toThrow('--port must be a whole number from 0 to 65535');
   });
 });
 
