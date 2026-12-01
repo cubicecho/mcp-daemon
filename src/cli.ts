@@ -12,7 +12,7 @@ export type AppValues = Record<string, string | boolean | (string | boolean)[] |
 export interface McpCliApp {
   /** The bin's name, for the usage text. */
   name: string;
-  /** The app's version: a daemon of another version is replaced by the next new session. */
+  /** The app's version: a daemon of an older version is replaced by the next new session. */
   version: string;
   /** The app's own flags (`--data-dir`, `--workspace`), passed on to a daemon the bridge starts. */
   options?: ParseArgsOptionsConfig;

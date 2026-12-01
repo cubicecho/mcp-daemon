@@ -19,6 +19,7 @@ import {
   type StatePaths,
   writeState,
 } from './state.ts';
+import { compareVersions } from './version.ts';
 
 /** A daemon's exit code when it may not own the store: another process does, or a stop ended its start. */
 const NOT_OWNER_EXIT_CODE = 75;
@@ -28,6 +29,8 @@ const ANY_IPV4 = '0.0.0.0';
 const ANY_IPV6 = '[::]';
 /** This machine, as a URL writes it. */
 const LOOPBACK_IPV6 = '[::1]';
+/** How often a daemon that a session started may exit cleanly before the session gives up. */
+const MAX_CLEAN_EXITS = 3;
 /** Tells a daemon the epoch its start began in, when that was before its process did. */
 const EPOCH_VARIABLE = 'MCP_DAEMON_EPOCH';
 
@@ -233,7 +236,8 @@ export interface EnsureDaemonOptions {
   /** The command that runs `daemon run` for this app, as [file, ...args]. */
   command: readonly string[];
   /**
-   * Whether a daemon of another version is stopped and replaced.
+   * Whether a daemon of an older version is stopped and replaced, and one of a version that has no order with this
+   * one. A newer daemon is used as it is.
    *
    * @defaultValue `true`
    */
@@ -309,9 +313,40 @@ function hasExited(child: ChildProcess): boolean {
   return child.pid === undefined || child.exitCode !== null || child.signalCode !== null;
 }
 
+/** What to do about a running server. */
+const Verdict = { Use: 'use', UseNewer: 'use-newer', Replace: 'replace' } as const;
+type Verdict = (typeof Verdict)[keyof typeof Verdict];
+
 /**
- * Finds the server that owns the state dir, starting a daemon when there is none, and replacing one that runs
- * another version.
+ * Decides what a session does about a running server.
+ *
+ * @param running - The server's state.
+ * @param options - The session's version, and whether it replaces daemons at all.
+ * @param isFirstLook - Whether the server ran before the session came.
+ * @returns What to do.
+ *
+ * @remarks
+ * Two versions that have no order could replace each other for ever, so only a daemon that was there first is replaced
+ * for one.
+ */
+function verdictOn(running: DaemonState, options: EnsureDaemonOptions, isFirstLook: boolean): Verdict {
+  const isFixed = options.isReplacing === false || running.mode === RunMode.Serve;
+  if (isFixed || running.version === options.version) {
+    return Verdict.Use;
+  }
+  const order = compareVersions(running.version, options.version);
+  if (order === null) {
+    return isFirstLook ? Verdict.Replace : Verdict.Use;
+  }
+  if (order === 0) {
+    return Verdict.Use;
+  }
+  return order < 0 ? Verdict.Replace : Verdict.UseNewer;
+}
+
+/**
+ * Finds the server that owns the state dir, starting a daemon when there is none, and replacing one that runs an
+ * older version.
  *
  * @param options - The state dir, this app's version and how to start it.
  * @returns The running server's state.
@@ -323,36 +358,47 @@ function hasExited(child: ChildProcess): boolean {
  * lock is used as it is, whatever its version.
  */
 export async function ensureDaemon(options: EnsureDaemonOptions): Promise<DaemonState> {
+  const { paths, version } = options;
   const settings = { ...DAEMON_DEFAULTS, ...options.settings };
-  const epoch = await beginEpoch(options.paths);
-  const current = await readState(options.paths);
-  if (current !== null && (await isHealthy(current, settings))) {
-    const isStale =
-      options.isReplacing !== false && current.mode === RunMode.Daemon && current.version !== options.version;
-    if (isStale === false) {
-      return current;
-    }
-    console.error(`[mcp-daemon] replacing daemon ${current.version} with ${options.version}`);
-    await endOwner(options.paths, current, settings);
-  }
-
-  const deadline = Date.now() + settings.startTimeoutMs;
+  const epoch = await beginEpoch(paths);
+  let deadline = Date.now() + settings.startTimeoutMs;
+  let isFirstLook = true;
   let child: ChildProcess | null = null;
+  let cleanExits = 0;
   while (Date.now() < deadline) {
-    const state = await readState(options.paths);
+    const state = await readState(paths);
     if (state !== null && (await isHealthy(state, settings))) {
-      return state;
+      const verdict = verdictOn(state, options, isFirstLook);
+      if (verdict === Verdict.UseNewer) {
+        console.error(
+          `[mcp-daemon] using daemon ${state.version} (pid ${state.pid}), which is newer than this session's ` +
+            `${version}; to go back to ${version}, run "daemon stop" first`,
+        );
+      }
+      if (verdict !== Verdict.Replace) {
+        return state;
+      }
+      console.error(`[mcp-daemon] replacing daemon ${state.version} with ${version}`);
+      await endOwner(paths, state, settings);
+      deadline = Date.now() + settings.startTimeoutMs;
     }
-    if ((await readEpoch(options.paths)) !== epoch) {
-      throw new Error(`The daemon in ${options.paths.dir} was stopped while it was being started. Start it again.`);
+    isFirstLook = false;
+    if ((await readEpoch(paths)) !== epoch) {
+      throw new Error(`The daemon in ${paths.dir} was stopped while it was being started. Start it again.`);
     }
-    const hasFailed = child !== null && hasExited(child) && child.exitCode !== NOT_OWNER_EXIT_CODE;
-    if (hasFailed) {
-      break;
+    if (child !== null && hasExited(child)) {
+      const isCleanExit = child.exitCode === 0;
+      // A clean exit is a daemon that was replaced, unless the command is not one that runs a daemon.
+      cleanExits += isCleanExit ? 1 : 0;
+      const isExpected = child.exitCode === NOT_OWNER_EXIT_CODE || (isCleanExit && cleanExits <= MAX_CLEAN_EXITS);
+      if (isExpected === false) {
+        break;
+      }
+      child = null;
     }
-    const isSpawnDue = (child === null || hasExited(child)) && (await lockHolder(options.paths)) === null;
+    const isSpawnDue = child === null && (await lockHolder(paths)) === null;
     if (isSpawnDue) {
-      child = await spawnDetached(options.paths, options.command, epoch);
+      child = await spawnDetached(paths, options.command, epoch);
     }
     await sleep(settings.pollIntervalMs);
   }

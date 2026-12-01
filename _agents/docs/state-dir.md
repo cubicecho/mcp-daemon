@@ -42,6 +42,10 @@ A server whose state dir is removed, or whose lock becomes another's, closes and
 
 ## Upgrade
 
-A new session whose `version` differs from the running daemon's stops that daemon and starts its own, whether its version is newer or older. Sessions already open move to the new daemon and never replace one. A foreground `serve` is used as it is, whatever its version.
+A new session whose `version` is newer than the running daemon's, by semver precedence, stops that daemon and starts its own. One whose version is older uses the newer daemon, and says so in a line on stderr that names both versions and the pid. To go back to the older version, run `daemon stop` first.
+
+Prereleases count, and build metadata doesn't: versions that differ in it alone are the same. When either version isn't semver, a daemon of a different version is replaced.
+
+Sessions already open move to the new daemon and never replace one. A foreground `serve` is used as it is, whatever its version. Several sessions of different versions that start at once end up on the newest one's daemon.
 
 After a crash, whichever session sends first starts its own version of the daemon, which may be the older one. An app whose store can't go back to an older version must refuse to open it in `serve`.

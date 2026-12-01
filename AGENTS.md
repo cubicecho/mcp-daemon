@@ -34,6 +34,7 @@ Node >= 22.18, ESM only, strict TypeScript, Biome, Vitest. `@modelcontextprotoco
 | `src/messages.ts` | reading JSON-RPC messages, as far as reconnecting needs |
 | `src/process.ts` | telling a process from a later one with its pid |
 | `src/state.ts` | the state dir: lock, state file, where it is |
+| `src/version.ts` | semver precedence |
 | `src/defaults.ts` | timeouts and paths |
 | `tests/` | one file per concern; `fixtures/echo-app.ts` is an app's bin |
 | `_agents/docs/` | pages for agents using the package; they ship with it |

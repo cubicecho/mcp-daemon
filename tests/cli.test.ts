@@ -107,7 +107,7 @@ describe('stdio mode', () => {
     await third.close();
   });
 
-  it('replaces a daemon of another version', async () => {
+  it('replaces a daemon of an older version', async () => {
     expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: '1.0.0' })).code).toBe(0);
     const old = await readState(statePaths(stateDir));
 
@@ -117,6 +117,55 @@ describe('stdio mode', () => {
     expect(now.pid).not.toBe(old?.pid);
     expect(isAlive(old?.pid ?? 0)).toBe(false);
     await client.close();
+  });
+
+  it.each([
+    { running: '2.0.0', session: '1.0.0' },
+    { running: '2.0.0', session: '2.0.0-rc.1' },
+  ])('uses a daemon of a newer version: $running for a session of $session', async ({ running, session }) => {
+    expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: running })).code).toBe(0);
+    const before = await readState(statePaths(stateDir));
+    const started = await bin(['daemon', 'start'], { ECHO_APP_VERSION: session });
+    expect(started.code).toBe(0);
+    const notes = started.stderr.split('\n').filter((line) => line.includes('newer'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain(running);
+    expect(notes[0]).toContain(session);
+    expect(notes[0]).toContain(String(before?.pid));
+    expect(notes[0]).toContain('daemon stop');
+
+    const client = await stdioClient({ ECHO_APP_VERSION: session });
+    expect(await whoami(client)).toEqual({ pid: before?.pid, version: running });
+    await client.close();
+  });
+
+  it('uses a daemon that differs in build metadata alone', async () => {
+    expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: '1.0.0+one' })).code).toBe(0);
+    const before = await readState(statePaths(stateDir));
+    expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: '1.0.0+two' })).stderr).not.toContain('newer');
+    expect((await readState(statePaths(stateDir)))?.pid).toBe(before?.pid);
+  });
+
+  it('replaces a daemon whose version differs and has no order', async () => {
+    expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: 'main-b' })).code).toBe(0);
+    expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: 'main-a' })).code).toBe(0);
+    expect((await readState(statePaths(stateDir)))?.version).toBe('main-a');
+  });
+
+  it('downgrades after daemon stop', async () => {
+    expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: '2.0.0' })).code).toBe(0);
+    await bin(['daemon', 'stop']);
+    expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: '1.0.0' })).code).toBe(0);
+    expect((await readState(statePaths(stateDir)))?.version).toBe('1.0.0');
+  });
+
+  it('brings sessions of several versions that start at once to the newest', async () => {
+    const versions = ['1.0.0', '3.0.0', '2.0.0', '3.0.0'];
+    const started = await Promise.all(
+      versions.map((version) => bin(['daemon', 'start'], { ECHO_APP_VERSION: version })),
+    );
+    expect(started.map(({ code }) => code)).toEqual([0, 0, 0, 0]);
+    expect((await readState(statePaths(stateDir)))?.version).toBe('3.0.0');
   });
 
   it('bridges to --url with --key, starting nothing', async () => {
