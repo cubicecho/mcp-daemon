@@ -19,15 +19,15 @@ export function stateDir(values: AppValues): string {
 
 | File | Holds |
 | --- | --- |
-| `daemon.lock` | The owner's pid. Taken before `serve` is called, by the daemon and a foreground `serve` alike |
-| `daemon.json` | A `DaemonState`: pid, URL, version, mode, start time and the bridge token. Written once the server listens, readable by its owner only |
+| `daemon.lock` | The owner's pid and when that process started. Taken before `serve` is called, by the daemon and a foreground `serve` alike |
+| `daemon.json` | A `DaemonState`: pid, process start, URL, version, mode, start time and the bridge token. Written once the server listens, readable by its owner only |
 | `daemon.log` | Everything daemons wrote to stdout and stderr, appended |
 
-A lock whose pid is dead was left by a crash, and the next start takes it over. `statePaths(dir)` gives the paths and `readState(paths)` reads the state file.
+A lock whose process is gone was left by a crash, and the next start takes it over. A process that only has the same pid is told apart by when it started, on Linux and macOS. Elsewhere a lock whose pid is in use counts as held, and `daemon stop` and the upgrade refuse to signal it and say which files to delete. `statePaths(dir)` gives the paths and `readState(paths)` reads the state file.
 
 ## Start
 
-A new session reads the state file, and uses the server there when its process is alive and it answers HTTP. Otherwise it spawns `daemon run` with the app's flags, this process's environment and working directory, and waits up to `startTimeoutMs`. When several sessions start at once, the lock lets one daemon run, and they all use it. A daemon that exits during its start fails the session at once, with the end of the log.
+A new session reads the state file, and uses the server there when its process runs and it answers HTTP. Otherwise it spawns `daemon run` with the app's flags, this process's environment and working directory, and waits up to `startTimeoutMs`. When several sessions start at once, the lock lets one daemon run, and they all use it. A daemon that exits during its start fails the session at once, with the end of the log.
 
 ## Stop
 

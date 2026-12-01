@@ -1,6 +1,6 @@
 import { type ChildProcess, fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -13,6 +13,9 @@ const CONTENDERS = 6;
 const ROUNDS = 60;
 /** A pid no process has: above Linux's pid_max. */
 const DEAD_PID = 99_999_999;
+
+/** The lock of a process that is gone. */
+const DEAD_LOCK = JSON.stringify({ pid: DEAD_PID, processStart: 'then' });
 
 let paths: StatePaths;
 
@@ -28,7 +31,7 @@ describe('the lock', () => {
   it('is held by one process at a time', async () => {
     const first = await acquireLock(paths);
     expect('lock' in first).toBe(true);
-    expect(await acquireLock(paths)).toEqual({ heldBy: process.pid });
+    expect(await acquireLock(paths)).toMatchObject({ heldBy: { pid: process.pid, isProven: true } });
 
     if ('lock' in first) {
       await first.lock.release();
@@ -37,9 +40,10 @@ describe('the lock', () => {
   });
 
   it("takes over a crashed owner's lock, and drops its state", async () => {
-    await writeFile(paths.lock, String(DEAD_PID));
+    await writeFile(paths.lock, DEAD_LOCK);
     await writeState(paths, {
       pid: DEAD_PID,
+      processStart: 'then',
       url: 'http://127.0.0.1:1',
       version: '1.0.0',
       token: 't',
@@ -51,7 +55,7 @@ describe('the lock', () => {
   });
 
   it("gives a crashed owner's lock to one of many that try at once", async () => {
-    await writeFile(paths.lock, String(DEAD_PID));
+    await writeFile(paths.lock, DEAD_LOCK);
     const taken = await Promise.all(Array.from({ length: 20 }, () => acquireLock(paths)));
     expect(taken.filter((result) => 'lock' in result)).toHaveLength(1);
   });
@@ -64,7 +68,7 @@ describe('the lock', () => {
       for (let round = 0; round < ROUNDS; round += 1) {
         const dir = path.join(paths.dir, String(round));
         await mkdir(dir);
-        await writeFile(statePaths(dir).lock, String(DEAD_PID));
+        await writeFile(statePaths(dir).lock, DEAD_LOCK);
         const taken = answers();
         for (const child of processes) {
           child.send(dir);
@@ -78,9 +82,30 @@ describe('the lock', () => {
     }
   });
 
+  it("takes over a crashed owner's lock whose pid is another process's now", async () => {
+    await writeFile(paths.lock, JSON.stringify({ pid: process.pid, processStart: 'then' }));
+    expect('lock' in (await acquireLock(paths))).toBe(true);
+  });
+
+  it('takes over a lock that names nobody', async () => {
+    await writeFile(paths.lock, '');
+    expect('lock' in (await acquireLock(paths))).toBe(true);
+  });
+
+  it("leaves another owner's lock and state in place when released", async () => {
+    const taken = await acquireLock(paths);
+    await writeFile(paths.lock, DEAD_LOCK);
+    await writeFile(paths.state, '{}');
+    if ('lock' in taken) {
+      await taken.lock.release();
+    }
+    expect(await readFile(paths.lock, 'utf8')).toBe(DEAD_LOCK);
+    expect(await readState(paths)).toEqual({});
+  });
+
   it('goes on past a takeover that crashed half way', async () => {
-    await writeFile(paths.lock, String(DEAD_PID));
-    await writeFile(`${paths.lock}.takeover`, String(DEAD_PID));
+    await writeFile(paths.lock, DEAD_LOCK);
+    await writeFile(`${paths.lock}.takeover`, DEAD_LOCK);
     expect('lock' in (await acquireLock(paths))).toBe(true);
   });
 });

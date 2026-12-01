@@ -3,7 +3,9 @@ import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { DAEMON_DEFAULTS } from './defaults.ts';
+import { ownProcess, Presence, type ProcessId, presenceOf } from './process.ts';
 
 // The files a running server keeps in its state dir. One state dir is one database owner: whichever process holds
 // the lock is the only one that may open the app's store, and the state file tells bridges where it listens.
@@ -16,8 +18,6 @@ const PRIVATE_DIR_MODE = 0o700;
 const TOKEN_BYTES = 32;
 /** Bytes of randomness in the name of a lock file being written. */
 const CLAIM_NAME_BYTES = 6;
-/** What stands for the holder of a lock whose process is gone. */
-const DEAD_HOLDER = 0;
 /** Hex characters of the key's hash that name its state dir. */
 const KEY_HASH_LENGTH = 12;
 
@@ -25,6 +25,8 @@ const KEY_HASH_LENGTH = 12;
 export interface DaemonState {
   /** The process that owns the store. */
   pid: number;
+  /** When that process started, as its platform tells it, so that a later process of the same pid is told apart. */
+  processStart: string | null;
   /** Where its HTTP server answers, from this machine. */
   url: string;
   /** The app version it runs, so a newer bridge can replace it. */
@@ -98,21 +100,6 @@ export async function ensureStateDir(paths: StatePaths): Promise<void> {
 }
 
 /**
- * Tells whether a process is running.
- *
- * @param pid - The process id.
- * @returns True when it exists, including one owned by another user.
- */
-export function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
-/**
  * Makes a fresh bridge token.
  *
  * @returns A random, URL-safe token.
@@ -148,24 +135,32 @@ export async function writeState(paths: StatePaths, state: DaemonState): Promise
   await rename(temporary, paths.state);
 }
 
+/** Who holds a lock. */
+export interface LockHolder {
+  /** The pid the lock names. */
+  pid: number;
+  /** Whether that is the process that took the lock; false where the platform cannot tell. */
+  isProven: boolean;
+}
+
 /** A held lock. */
 export interface Lock {
-  /** Gives the lock up and removes the state file with it. */
+  /** Gives the lock up and removes the state file with it, unless they are another's by now. */
   release(): Promise<void>;
 }
 
 /**
- * Makes a file holding this process's pid, unless it exists.
+ * Makes a file that names this process, unless it exists.
  *
  * @param file - The file to make.
  * @returns True when this call made it.
  *
  * @remarks
- * Written aside and hard-linked into place, so nobody ever reads the file before the pid is in it.
+ * Written aside and hard-linked into place, so nobody ever reads the file before the process is in it.
  */
 async function claim(file: string): Promise<boolean> {
   const temporary = `${file}.${process.pid}.${randomBytes(CLAIM_NAME_BYTES).toString('hex')}.tmp`;
-  await writeFile(temporary, String(process.pid), { mode: PRIVATE_FILE_MODE });
+  await writeFile(temporary, JSON.stringify(await ownProcess()), { mode: PRIVATE_FILE_MODE });
   try {
     await link(temporary, file);
     return true;
@@ -197,28 +192,58 @@ async function readIfPresent(file: string): Promise<string | null> {
 }
 
 /**
- * Reads which live process a lock file names.
+ * Reads which process a lock file names.
  *
  * @param file - The lock file.
- * @returns Its pid, 0 when its process is gone, or null when there is no file.
+ * @returns The process, pid 0 when the file names nobody, or null when there is no file.
  */
-async function holderOf(file: string): Promise<number | null> {
+async function readLock(file: string): Promise<ProcessId | null> {
   const text = await readIfPresent(file);
   if (text === null) {
     return null;
   }
-  const pid = Number.parseInt(text, 10);
-  return Number.isInteger(pid) && isAlive(pid) ? pid : DEAD_HOLDER;
+  try {
+    const { pid, processStart } = JSON.parse(text);
+    return { pid, processStart };
+  } catch {
+    return { pid: 0, processStart: null };
+  }
 }
 
 /**
- * Names the live process that owns the state dir.
+ * Tells whether a lock file is there and its owner is not.
+ *
+ * @param file - The lock file.
+ * @returns True for a lock that a crash left.
+ */
+async function isDeadLock(file: string): Promise<boolean> {
+  const written = await readLock(file);
+  return written !== null && (await presenceOf(written)) === Presence.Gone;
+}
+
+/**
+ * Tells whether a lock file names this process.
+ *
+ * @param file - The lock file.
+ * @returns True when it does.
+ */
+async function isOwnLock(file: string): Promise<boolean> {
+  return isDeepStrictEqual(await readLock(file), await ownProcess());
+}
+
+/**
+ * Names the process that owns the state dir.
  *
  * @param paths - The state dir's files.
- * @returns Its pid, or null when nobody owns it.
+ * @returns The process, or null when nobody owns it.
  */
-export async function lockHolder(paths: StatePaths): Promise<number | null> {
-  return (await holderOf(paths.lock)) || null;
+export async function lockHolder(paths: StatePaths): Promise<LockHolder | null> {
+  const written = await readLock(paths.lock);
+  if (written === null) {
+    return null;
+  }
+  const presence = await presenceOf(written);
+  return presence === Presence.Gone ? null : { pid: written.pid, isProven: presence === Presence.Running };
 }
 
 /**
@@ -236,14 +261,14 @@ async function removeDeadLock(lock: string, leftBehind: readonly string[] = []):
   const takeover = `${lock}.takeover`;
   const isMine = await claim(takeover);
   if (isMine === false) {
-    if ((await holderOf(takeover)) === DEAD_HOLDER) {
+    if (await isDeadLock(takeover)) {
       await removeDeadLock(takeover);
     }
     await sleep(DAEMON_DEFAULTS.pollIntervalMs);
     return;
   }
   try {
-    if ((await holderOf(lock)) === DEAD_HOLDER) {
+    if (await isDeadLock(lock)) {
       for (const file of [...leftBehind, lock]) {
         await rm(file, { force: true });
       }
@@ -257,12 +282,12 @@ async function removeDeadLock(lock: string, leftBehind: readonly string[] = []):
  * Takes the state dir's lock, so this process alone owns the app's store.
  *
  * @param paths - The state dir's files.
- * @returns The lock, or the pid of the live process that holds it.
+ * @returns The lock, or the process that holds it.
  *
  * @remarks
- * A lock whose pid is dead was left by a crash, and is taken over.
+ * A lock whose process is gone was left by a crash, and is taken over. One whose process cannot be proven gone is not.
  */
-export async function acquireLock(paths: StatePaths): Promise<{ lock: Lock } | { heldBy: number }> {
+export async function acquireLock(paths: StatePaths): Promise<{ lock: Lock } | { heldBy: LockHolder }> {
   await ensureStateDir(paths);
   while ((await claim(paths.lock)) === false) {
     const heldBy = await lockHolder(paths);
@@ -274,6 +299,10 @@ export async function acquireLock(paths: StatePaths): Promise<{ lock: Lock } | {
   return {
     lock: {
       release: async () => {
+        const isLost = (await isOwnLock(paths.lock)) === false;
+        if (isLost) {
+          return;
+        }
         await rm(paths.state, { force: true });
         await rm(paths.lock, { force: true });
       },

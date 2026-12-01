@@ -2,7 +2,8 @@ import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
 import { type BridgeTarget, startBridge } from './bridge.ts';
 import { ensureDaemon, type RunningServer, runServer, type ServeOptions, stopDaemon } from './daemon.ts';
 import { DAEMON_DEFAULTS, type DaemonSettings } from './defaults.ts';
-import { type DaemonState, isAlive, RunMode, readState, statePaths } from './state.ts';
+import { Presence, presenceOf } from './process.ts';
+import { type DaemonState, RunMode, readState, statePaths } from './state.ts';
 
 /** The values of the app's own flags, as `parseArgs` gives them. */
 export type AppValues = Record<string, string | boolean | (string | boolean)[] | undefined>;
@@ -123,6 +124,16 @@ function daemonCommand(app: McpCliApp, values: AppValues): string[] {
 }
 
 /**
+ * Tells whether the process of a state file may still run.
+ *
+ * @param state - The state file's contents.
+ * @returns False when it is known to be gone.
+ */
+async function isPresent(state: DaemonState): Promise<boolean> {
+  return (await presenceOf(state)) !== Presence.Gone;
+}
+
+/**
  * Runs the stdio bridge: to `--url` when given, else to the local daemon, started if need be.
  *
  * @param app - The app.
@@ -158,7 +169,7 @@ async function runStdio(app: McpCliApp, values: AppValues): Promise<number> {
       connect: async () => targetOf(await ensureDaemon({ ...ensureOptions, isReplacing: false })),
       find: async () => {
         const state = await readState(paths);
-        return state !== null && isAlive(state.pid) ? targetOf(state) : null;
+        return state !== null && (await isPresent(state)) ? targetOf(state) : null;
       },
     },
     settings: app.settings,
@@ -245,7 +256,7 @@ export async function runCli(app: McpCliApp, argv: string[] = process.argv.slice
   }
   if (command === Command.Daemon && subcommand === DaemonCommand.Status) {
     const state = await readState(paths());
-    const isRunning = state !== null && isAlive(state.pid);
+    const isRunning = state !== null && (await isPresent(state));
     if (isRunning) {
       console.error(`${state.mode} ${state.version}, pid ${state.pid}, at ${state.url}, since ${state.startedAt}`);
     } else {

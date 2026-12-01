@@ -2,11 +2,12 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { open, readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DAEMON_DEFAULTS, type DaemonSettings } from './defaults.ts';
+import { ownProcess, Presence, presenceOf } from './process.ts';
 import {
   acquireLock,
   type DaemonState,
   ensureStateDir,
-  isAlive,
+  type LockHolder,
   lockHolder,
   newToken,
   RunMode,
@@ -64,6 +65,19 @@ export interface RunServerOptions {
 }
 
 /**
+ * Says what a person can do about a lock that is held.
+ *
+ * @param holder - Who holds it.
+ * @param paths - The state dir's files.
+ * @returns A sentence.
+ */
+function adviceOn(holder: LockHolder, paths: StatePaths): string {
+  return holder.isProven
+    ? 'Stop it first.'
+    : `This platform cannot tell whether that process took the lock. If it did not, delete ${paths.lock}.`;
+}
+
+/**
  * Takes the lock, starts the app's server and records where it listens; then stays up until SIGTERM or SIGINT.
  *
  * @param options - The state dir, the app and how to listen.
@@ -74,7 +88,9 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   const log = options.log ?? ((line: string) => console.error(line));
   const taken = await acquireLock(options.paths);
   if ('heldBy' in taken) {
-    log(`Another process (pid ${taken.heldBy}) already owns ${options.paths.dir}. Stop it first.`);
+    log(
+      `Another process (pid ${taken.heldBy.pid}) already owns ${options.paths.dir}. ${adviceOn(taken.heldBy, options.paths)}`,
+    );
     return options.mode === RunMode.Daemon ? LOCK_HELD_EXIT_CODE : 1;
   }
   const { lock } = taken;
@@ -88,7 +104,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   }
   const host = options.host === undefined || options.host === '0.0.0.0' ? DAEMON_DEFAULTS.daemonHost : options.host;
   await writeState(options.paths, {
-    pid: process.pid,
+    ...(await ownProcess()),
     url: `http://${host}:${server.port}`,
     version: options.version,
     token: bridgeToken,
@@ -134,10 +150,10 @@ export interface EnsureDaemonOptions {
  *
  * @param state - The state file's contents.
  * @param settings - The health path and timeout.
- * @returns True when its process is alive and its server answers HTTP at all.
+ * @returns True when its process is not known to be gone, and its server answers HTTP at all.
  */
 async function isHealthy(state: DaemonState, settings: DaemonSettings): Promise<boolean> {
-  if (isAlive(state.pid) === false) {
+  if ((await presenceOf(state)) === Presence.Gone) {
     return false;
   }
   try {
@@ -236,7 +252,10 @@ export async function ensureDaemon(options: EnsureDaemonOptions): Promise<Daemon
   }
   const tail = await logTail(options.paths, settings.logTailLines);
   const problem = child !== null && hasExited(child) ? 'exited' : `did not start within ${settings.startTimeoutMs} ms`;
-  throw new Error(`The daemon ${problem}. The end of ${options.paths.log}:\n${tail}`);
+  const holder = await lockHolder(options.paths);
+  const advice =
+    holder === null ? '' : ` Pid ${holder.pid} owns ${options.paths.dir}. ${adviceOn(holder, options.paths)}`;
+  throw new Error(`The daemon ${problem}.${advice} The end of ${options.paths.log}:\n${tail}`);
 }
 
 /**
@@ -245,6 +264,7 @@ export async function ensureDaemon(options: EnsureDaemonOptions): Promise<Daemon
  * @param paths - The state dir's files.
  * @param [settings] - How long to wait.
  * @returns The state it stopped, or null when nothing was running.
+ * @throws If the platform cannot tell whether the process is the one that owns the state dir.
  */
 export async function stopDaemon(
   paths: StatePaths,
@@ -252,15 +272,22 @@ export async function stopDaemon(
 ): Promise<DaemonState | null> {
   const { stopTimeoutMs, pollIntervalMs } = { ...DAEMON_DEFAULTS, ...settings };
   const state = await readState(paths);
-  if (state === null || isAlive(state.pid) === false) {
+  const presence = state === null ? Presence.Gone : await presenceOf(state);
+  if (state === null || presence === Presence.Gone) {
     return null;
+  }
+  if (presence === Presence.Unknown) {
+    throw new Error(
+      `Cannot prove that pid ${state.pid} is the daemon, so it was not stopped. ` +
+        `If it is, end it yourself. If it is not, delete ${paths.state} and ${paths.lock}.`,
+    );
   }
   process.kill(state.pid, 'SIGTERM');
   const deadline = Date.now() + stopTimeoutMs;
-  while (isAlive(state.pid) && Date.now() < deadline) {
+  while (Date.now() < deadline && (await presenceOf(state)) !== Presence.Gone) {
     await sleep(pollIntervalMs);
   }
-  if (isAlive(state.pid)) {
+  if ((await presenceOf(state)) === Presence.Running) {
     process.kill(state.pid, 'SIGKILL');
   }
   return state;

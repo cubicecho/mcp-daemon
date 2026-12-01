@@ -1,13 +1,13 @@
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readState, statePaths } from '../src/index.ts';
-import { isAlive } from '../src/state.ts';
+import { isAlive } from './helpers.ts';
 
 const run = promisify(execFile);
 const APP = path.join(import.meta.dirname, 'fixtures', 'echo-app.ts');
@@ -148,5 +148,62 @@ describe('the daemon', () => {
     expect((await bin(['daemon', 'stop'])).stderr).toContain(`Stopped pid ${pid}`);
     expect(isAlive(pid)).toBe(false);
     expect(await readState(statePaths(stateDir))).toBeNull();
+  });
+});
+
+describe("a crashed daemon whose pid is another process's now", () => {
+  let bystander: ChildProcess;
+
+  beforeEach(async () => {
+    expect((await bin(['daemon', 'start'])).code).toBe(0);
+    const paths = statePaths(stateDir);
+    const crashed = (await readState(paths))?.pid ?? Number.NaN;
+    process.kill(crashed, 'SIGKILL');
+    await vi.waitFor(() => expect(isAlive(crashed)).toBe(false));
+    bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    for (const file of [paths.lock, paths.state]) {
+      const text = await readFile(file, 'utf8');
+      await writeFile(file, text.replace(String(crashed), String(bystander.pid)));
+    }
+  });
+
+  afterEach(() => {
+    bystander.kill('SIGKILL');
+  });
+
+  it('is not running, and stop leaves that process alone', async () => {
+    expect((await bin(['daemon', 'status'])).code).toBe(1);
+    expect((await bin(['daemon', 'stop'])).stderr).toContain('No daemon is running');
+    expect(isAlive(bystander.pid ?? 0)).toBe(true);
+  });
+
+  it('is replaced by the next session', async () => {
+    const client = await stdioClient();
+    expect((await whoami(client)).pid).not.toBe(bystander.pid);
+    await client.close();
+    expect(isAlive(bystander.pid ?? 0)).toBe(true);
+  });
+});
+
+describe('an owner the platform cannot prove', () => {
+  it('is neither stopped nor doubled', async () => {
+    const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const unproven = { pid: bystander.pid, processStart: null };
+    const paths = statePaths(stateDir);
+    await writeFile(paths.lock, JSON.stringify(unproven));
+    await writeFile(paths.state, JSON.stringify({ ...unproven, url: 'http://127.0.0.1:1', mode: 'daemon' }));
+    try {
+      const stop = await bin(['daemon', 'stop']);
+      expect(stop.code).toBe(1);
+      expect(stop.stderr).toContain(`Cannot prove that pid ${bystander.pid} is the daemon`);
+      expect(isAlive(bystander.pid ?? 0)).toBe(true);
+      const serve = await bin(['serve']);
+      expect(serve.code).toBe(1);
+      expect(serve.stderr).toContain('already owns');
+      expect(serve.stderr).toContain(paths.lock);
+    } finally {
+      bystander.kill('SIGKILL');
+      await rm(paths.state);
+    }
   });
 });

@@ -12,7 +12,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DAEMON_DEFAULTS, readState, statePaths } from '../src/index.ts';
-import { isAlive } from '../src/state.ts';
+import { isAlive } from './helpers.ts';
 
 // Sessions that outlive the daemon: each test ends the daemon in some way under a connected client.
 
