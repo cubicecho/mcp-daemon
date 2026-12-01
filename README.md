@@ -1,3 +1,5 @@
+<!-- AI agents: read llms.txt and _agents/docs/ for the full, version-matched API. -->
+
 # @cubicecho/mcp-daemon
 
 One bin, three run modes for an MCP app that keeps its own store (a database, a data dir):
@@ -18,70 +20,101 @@ MCP client B ─stdio─► bridge ─┼─ HTTP /mcp ─► daemon (the app's 
 MCP client C ─stdio─► bridge ─┘
 ```
 
-## Using it
+When the daemon crashes, stops or is upgraded, open sessions reconnect to the next one by themselves.
 
-The app's bin hands `runCli` its version, its own flags, where to keep the daemon's files, and how to start its
-HTTP server:
+## Install
 
-```ts
-#!/usr/bin/env node
+```bash
+npm install @cubicecho/mcp-daemon @modelcontextprotocol/sdk
+```
+
+Node 22.18 or later, ESM only. Windows is untested.
+
+## Quick start
+
+Save this as `server.mjs`. Its store is a number in memory, which every session counts up:
+
+```js
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { defaultStateDir, runCli } from '@cubicecho/mcp-daemon';
 
-const code = await runCli({
-  name: 'my-app',
-  version: VERSION,
-  options: { 'data-dir': { type: 'string' } },
-  stateDir: (values) => defaultStateDir('my-app', dataDirOf(values)),
-  serve: ({ mode, host, port, bridgeToken }, values) => startServer({ dataDir: dataDirOf(values), host, port, bridgeToken }),
-});
-process.exit(code);
+const VERSION = '1.0.0';
+
+// Two data dirs, two daemons.
+const dataDirOf = (values) => path.resolve(String(values['data-dir'] ?? 'data'));
+
+// Runs in the one process that owns the store: open the store here, not at the top of the file.
+async function startServer({ host, port, bridgeToken }) {
+  let count = 0;
+
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== `Bearer ${bridgeToken}`) {
+      response.writeHead(401).end();
+      return;
+    }
+    const mcp = new McpServer({ name: 'counter', version: VERSION });
+    mcp.registerTool('count', { description: 'Counts up.' }, () => {
+      count += 1;
+      return { content: [{ type: 'text', text: `${count} (pid ${process.pid})` }] };
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    response.on('close', () => mcp.close());
+    await mcp.connect(transport);
+    await transport.handleRequest(request, response);
+  });
+  await new Promise((resolve) => server.listen(port ?? 3000, host ?? '127.0.0.1', resolve));
+
+  return {
+    port: server.address().port,
+    close: async () => {
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}
+
+process.exit(
+  await runCli({
+    name: 'counter',
+    version: VERSION,
+    options: { 'data-dir': { type: 'string' } },
+    stateDir: (values) => defaultStateDir('counter', dataDirOf(values)),
+    serve: startServer,
+  }),
+);
 ```
 
-`serve` must:
+Start the daemon, look at it and stop it:
 
-- listen on `host` and `port` when given (the daemon passes `127.0.0.1` and `0`), and resolve with the port it took
-  and a `close()`;
-- accept `Authorization: Bearer <bridgeToken>` on its MCP endpoint, beside whatever auth it already has.
+```bash
+node server.mjs daemon start
+node server.mjs daemon status
+node server.mjs daemon stop
+```
 
-An MCP client config then runs the bin with no command:
+An MCP client runs the same file with no command, and the daemon starts when it is needed:
 
 ```json
-{ "mcpServers": { "my-app": { "command": "my-app", "args": ["--data-dir", "/path/to/data"] } } }
+{ "mcpServers": { "counter": { "command": "node", "args": ["/path/to/server.mjs", "--data-dir", "/path/to/data"] } } }
 ```
 
-`--url <endpoint> --key <key>` makes the bridge forward to a server elsewhere instead, starting nothing.
+`--url <endpoint> --key <key>` bridges to a server elsewhere instead, starting nothing.
 
-## How it works
+## Documentation
 
-- **A lock per state dir.** `serve` and the daemon both take `daemon.lock` (a file holding the pid, hard-linked into
-  place) before starting the app, so a foreground `serve` and a daemon cannot both open the store. A dead owner's lock
-  is taken over, by one process at a time.
-- **A state file.** Once the server listens, `daemon.json` records its pid, URL, version, mode and a random bridge
-  token. It is written owner-only (0600) in an owner-only dir.
-- **Finding or starting the daemon.** A bridge reads the state file and checks the process is alive and its server
-  answers HTTP (any status). If not, it spawns `daemon run` detached, its output appended to `daemon.log`, and waits
-  for the state file. Two bridges starting at once both spawn; the lock lets one run and the other exit. An owner that
-  is shutting down is waited for, and a start that fails is reported at once with the end of the log.
-- **Upgrades.** A new session whose version differs from a running daemon's stops it and starts its own. Sessions
-  already running move to the new daemon and never replace one. A foreground `serve` is used as it is.
-- **The bridge** passes JSON-RPC messages unchanged between the SDK's stdio server transport and its streamable HTTP
-  client transport, setting the negotiated protocol version on the HTTP side. Server-to-client notifications reach
-  the client through the HTTP side's SSE stream when the app serves live sessions.
-- **Reconnecting.** When the daemon crashes, stops or is replaced, the bridge connects to the next one and repeats the
-  client's handshake, resource subscriptions and log level, then sends `list_changed` and resource updates so the
-  client fetches again. It looks at the state file every second, and an idle bridge starts nothing: after `daemon
-  stop`, the next request does. Requests under way are sent again once, except a tool call the daemon may have taken:
-  the client gets an error, because the call may have had its effect. With `--url`, a bridge reconnects when a send
-  fails.
+- [Install and write the bin](https://github.com/cubicecho/mcp-daemon/blob/main/_agents/docs/01-install.md), in TypeScript
+- [Writing serve](https://github.com/cubicecho/mcp-daemon/blob/main/_agents/docs/writing-serve.md): the contract, and MCP sessions
+- [Commands and settings](https://github.com/cubicecho/mcp-daemon/blob/main/_agents/docs/commands.md)
+- [State dir and lifecycle](https://github.com/cubicecho/mcp-daemon/blob/main/_agents/docs/state-dir.md): the lock, the state file, upgrades
+- [Reconnecting](https://github.com/cubicecho/mcp-daemon/blob/main/_agents/docs/reconnecting.md)
+- [Using the parts](https://github.com/cubicecho/mcp-daemon/blob/main/_agents/docs/using-the-parts.md) without `runCli`
+- [Common mistakes](https://github.com/cubicecho/mcp-daemon/blob/main/_agents/docs/common-mistakes.md)
+- [Every export](https://cdn.jsdelivr.net/npm/@cubicecho/mcp-daemon/llms.txt), as `llms.txt`
+- [Changelog](https://github.com/cubicecho/mcp-daemon/blob/main/CHANGELOG.md)
 
-`defaultStateDir(app, key)` puts the state dir under `$XDG_STATE_HOME` (else `~/.local/state`), named by a hash of
-the key. Keep it out of the data dir: that may be a network share, where a pid in a lock file means nothing.
+## License
 
-The timeouts and paths are in `DAEMON_DEFAULTS`; override any of them with `settings`.
-
-## Not yet
-
-- The daemon runs until `daemon stop`; it does not exit when idle.
-- With `--url`, a server lost while a request is under way is not noticed until the next send.
-- After a crash, whichever session sends first starts its own version of the daemon, which may be the older one.
-- Windows is untested (detached spawn and signals differ).
+[MIT](https://github.com/cubicecho/mcp-daemon/blob/main/LICENSE)
