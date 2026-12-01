@@ -29,6 +29,7 @@ export interface DaemonSettings {
   logTailLines: number;
 }
 
+/** The settings a daemon and its bridges use where nothing overrides them. */
 export const DAEMON_DEFAULTS: Readonly<DaemonSettings> = Object.freeze({
   startTimeoutMs: 20_000,
   pollIntervalMs: 100,

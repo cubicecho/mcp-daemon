@@ -11,19 +11,39 @@ export type AppValues = Record<string, string | boolean | (string | boolean)[] |
 export interface McpCliApp {
   /** The bin's name, for the usage text. */
   name: string;
-  /** The app's version: a daemon of another version is replaced by the next bridge. */
+  /** The app's version: a daemon of another version is replaced by the next new session. */
   version: string;
   /** The app's own flags (`--data-dir`, `--workspace`), passed on to a daemon the bridge starts. */
   options?: ParseArgsOptionsConfig;
   /**
-   * Where the lock, state file and log go. One state dir is one owner of the app's store, so it belongs with the
-   * data: two data dirs, two daemons.
+   * Names the dir for the lock, state file and log.
+   *
+   * @param values - Every flag's value, the app's own included.
+   * @returns One state dir per store: two data dirs, two state dirs.
    */
   stateDir(values: AppValues): string;
-  /** Starts the app's HTTP server. It must accept `bridgeToken` as a bearer credential on its MCP endpoint. */
+  /**
+   * Starts the app's HTTP server, and opens its store.
+   *
+   * @param options - Where to listen, and the token it must accept as a bearer credential on its MCP endpoint.
+   * @param values - Every flag's value, the app's own included.
+   * @returns The server, once it listens.
+   */
   serve(options: ServeOptions, values: AppValues): Promise<RunningServer>;
-  /** The MCP endpoint path a bridge forwards to; `/mcp` by default. */
+  /**
+   * Names the MCP endpoint path a bridge forwards to.
+   *
+   * @param values - Every flag's value, the app's own included.
+   * @returns The path, with its leading slash.
+   *
+   * @defaultValue `DAEMON_DEFAULTS.mcpPath`
+   */
   endpoint?(values: AppValues): string;
+  /**
+   * Overrides of the timeouts and paths.
+   *
+   * @defaultValue `DAEMON_DEFAULTS`
+   */
   settings?: Partial<DaemonSettings>;
 }
 

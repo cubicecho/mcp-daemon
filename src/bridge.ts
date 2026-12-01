@@ -25,9 +25,17 @@ export interface BridgeEnds {
 
 /** Where a bridge looks when its server is gone. */
 export interface BridgeSource {
-  /** Finds the server, starting it if need be. */
+  /**
+   * Finds the server, starting it if need be.
+   *
+   * @returns Where to forward to.
+   */
   connect(): Promise<BridgeTarget>;
-  /** Finds the server if it runs, starting nothing. Left out, the bridge only notices a loss when it sends. */
+  /**
+   * Finds the server if it runs, starting nothing. Left out, the bridge only notices a loss when it sends.
+   *
+   * @returns Where to forward to, or null when none runs.
+   */
   find?(): Promise<BridgeTarget | null>;
 }
 
@@ -35,6 +43,11 @@ export interface BridgeSource {
 export interface BridgeOptions extends BridgeEnds {
   /** Where to look when the server is gone; the same target by default. */
   source?: BridgeSource;
+  /**
+   * Overrides of the timeouts and paths.
+   *
+   * @defaultValue `DAEMON_DEFAULTS`
+   */
   settings?: Partial<DaemonSettings>;
 }
 
@@ -42,6 +55,11 @@ export interface BridgeOptions extends BridgeEnds {
 export interface Bridge {
   /** Settles when the client closes; the server side is closed with it. */
   closed: Promise<void>;
+  /**
+   * Closes both sides.
+   *
+   * @returns Nothing once they are closed.
+   */
   close(): Promise<void>;
 }
 
