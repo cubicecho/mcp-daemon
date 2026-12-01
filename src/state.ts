@@ -16,6 +16,8 @@ const PRIVATE_DIR_MODE = 0o700;
 const TOKEN_BYTES = 32;
 /** Bytes of randomness in the name of a lock file being written. */
 const CLAIM_NAME_BYTES = 6;
+/** What stands for the holder of a lock whose process is gone. */
+const DEAD_HOLDER = 0;
 /** Hex characters of the key's hash that name its state dir. */
 const KEY_HASH_LENGTH = 12;
 
@@ -178,14 +180,35 @@ async function claim(file: string): Promise<boolean> {
 }
 
 /**
+ * Reads a file that another process may remove at any time.
+ *
+ * @param file - The file.
+ * @returns Its text, or null when there is none. Any other failure rejects: an unreadable lock is not an absent one.
+ */
+async function readIfPresent(file: string): Promise<string | null> {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
  * Reads which live process a lock file names.
  *
  * @param file - The lock file.
- * @returns Its pid, or null when there is no file or its process is gone.
+ * @returns Its pid, 0 when its process is gone, or null when there is no file.
  */
-async function liveHolder(file: string): Promise<number | null> {
-  const holder = Number.parseInt(await readFile(file, 'utf8').catch(() => ''), 10);
-  return Number.isInteger(holder) && isAlive(holder) ? holder : null;
+async function holderOf(file: string): Promise<number | null> {
+  const text = await readIfPresent(file);
+  if (text === null) {
+    return null;
+  }
+  const pid = Number.parseInt(text, 10);
+  return Number.isInteger(pid) && isAlive(pid) ? pid : DEAD_HOLDER;
 }
 
 /**
@@ -194,34 +217,36 @@ async function liveHolder(file: string): Promise<number | null> {
  * @param paths - The state dir's files.
  * @returns Its pid, or null when nobody owns it.
  */
-export function lockHolder(paths: StatePaths): Promise<number | null> {
-  return liveHolder(paths.lock);
+export async function lockHolder(paths: StatePaths): Promise<number | null> {
+  return (await holderOf(paths.lock)) || null;
 }
 
 /**
- * Removes a lock a crashed owner left, and its state file.
+ * Removes a lock a crashed owner left.
  *
- * @param paths - The state dir's files.
+ * @param lock - The lock file.
+ * @param [leftBehind] - Other files of the crashed owner's, removed with it.
  * @returns Nothing; the caller tries for the lock again.
  *
  * @remarks
- * Only the holder of the takeover file removes a lock, and it looks again first. Without that, a process that read
- * the dead owner's pid could remove the lock another process has since taken, and both would open the store.
+ * Only the holder of the takeover file removes a lock, and only a lock it sees there with a dead owner: one that is
+ * absent may be taken the next moment. A takeover file whose own holder crashed is removed the same way.
  */
-async function removeDeadLock(paths: StatePaths): Promise<void> {
-  const takeover = `${paths.lock}.takeover`;
+async function removeDeadLock(lock: string, leftBehind: readonly string[] = []): Promise<void> {
+  const takeover = `${lock}.takeover`;
   const isMine = await claim(takeover);
   if (isMine === false) {
-    if ((await liveHolder(takeover)) === null) {
-      await rm(takeover, { force: true });
+    if ((await holderOf(takeover)) === DEAD_HOLDER) {
+      await removeDeadLock(takeover);
     }
     await sleep(DAEMON_DEFAULTS.pollIntervalMs);
     return;
   }
   try {
-    if ((await liveHolder(paths.lock)) === null) {
-      await rm(paths.state, { force: true });
-      await rm(paths.lock, { force: true });
+    if ((await holderOf(lock)) === DEAD_HOLDER) {
+      for (const file of [...leftBehind, lock]) {
+        await rm(file, { force: true });
+      }
     }
   } finally {
     await rm(takeover, { force: true });
@@ -244,7 +269,7 @@ export async function acquireLock(paths: StatePaths): Promise<{ lock: Lock } | {
     if (heldBy !== null) {
       return { heldBy };
     }
-    await removeDeadLock(paths);
+    await removeDeadLock(paths.lock, [paths.state]);
   }
   return {
     lock: {

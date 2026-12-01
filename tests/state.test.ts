@@ -1,9 +1,16 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { type ChildProcess, fork } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { acquireLock, defaultStateDir, readState, type StatePaths, statePaths, writeState } from '../src/state.ts';
 
+const CONTENDER = path.join(import.meta.dirname, 'fixtures', 'lock-contender.ts');
+/** How many processes try for one lock at once. */
+const CONTENDERS = 6;
+/** How often they do; losing a lock to a race showed in about one round of ten. */
+const ROUNDS = 60;
 /** A pid no process has: above Linux's pid_max. */
 const DEAD_PID = 99_999_999;
 
@@ -47,6 +54,28 @@ describe('the lock', () => {
     await writeFile(paths.lock, String(DEAD_PID));
     const taken = await Promise.all(Array.from({ length: 20 }, () => acquireLock(paths)));
     expect(taken.filter((result) => 'lock' in result)).toHaveLength(1);
+  });
+
+  it("gives a crashed owner's lock to one of many processes, round after round", async () => {
+    const processes = Array.from({ length: CONTENDERS }, (): ChildProcess => fork(CONTENDER));
+    const answers = () => Promise.all(processes.map(async (child) => (await once(child, 'message'))[0]));
+    try {
+      await answers();
+      for (let round = 0; round < ROUNDS; round += 1) {
+        const dir = path.join(paths.dir, String(round));
+        await mkdir(dir);
+        await writeFile(statePaths(dir).lock, String(DEAD_PID));
+        const taken = answers();
+        for (const child of processes) {
+          child.send(dir);
+        }
+        expect((await taken).filter((isOwner) => isOwner)).toHaveLength(1);
+      }
+    } finally {
+      for (const child of processes) {
+        child.kill();
+      }
+    }
   });
 
   it('goes on past a takeover that crashed half way', async () => {
