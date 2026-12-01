@@ -1,9 +1,9 @@
 import { type ChildProcess, fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { acquireLock, defaultStateDir, readState, type StatePaths, statePaths, writeState } from '../src/state.ts';
 
 const CONTENDER = path.join(import.meta.dirname, 'fixtures', 'lock-contender.ts');
@@ -111,11 +111,22 @@ describe('the lock', () => {
 });
 
 describe('defaultStateDir', () => {
-  it('names one dir per app and key, under XDG_STATE_HOME', () => {
-    const env = { XDG_STATE_HOME: '/state' };
-    const one = defaultStateDir('skills', '/data/a', env);
-    expect(one).toMatch(/^\/state\/skills\/[0-9a-f]{12}$/);
-    expect(defaultStateDir('skills', '/data/a', env)).toBe(one);
-    expect(defaultStateDir('skills', '/data/b', env)).not.toBe(one);
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('names one dir per app and key, under the home dir', () => {
+    const one = defaultStateDir('skills', '/data/a');
+    expect(path.dirname(one)).toBe(path.join(homedir(), '.local', 'state', 'skills'));
+    expect(path.basename(one)).toMatch(/^[0-9a-f]{12}$/);
+    expect(defaultStateDir('skills', '/data/a')).toBe(one);
+    expect(defaultStateDir('skills', '/data/b')).not.toBe(one);
+  });
+
+  it('names the same dir whether or not an MCP client passes XDG_STATE_HOME on', () => {
+    vi.stubEnv('XDG_STATE_HOME', '/state');
+    const fromShell = defaultStateDir('skills', '/data/a');
+    vi.stubEnv('XDG_STATE_HOME', undefined);
+    expect(defaultStateDir('skills', '/data/a')).toBe(fromShell);
   });
 });

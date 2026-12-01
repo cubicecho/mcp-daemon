@@ -13,7 +13,7 @@ export function stateDir(values: AppValues): string {
 }
 ```
 
-`defaultStateDir(appName, key)` gives `<state home>/<appName>/<hash of key>`, where the state home is `$XDG_STATE_HOME`, else `~/.local/state`. The key is hashed as it is, so make it absolute. Keep the state dir out of the data dir: that may be a network share, where a pid in a lock file means nothing.
+`defaultStateDir(appName, key)` gives `~/.local/state/<appName>/<hash of key>`. `XDG_STATE_HOME` is not used, because MCP clients often don't pass it on; a test that wants a state dir of its own sets `HOME`, or gives its own `stateDir`. The key is hashed as it is, so make it absolute. Keep the state dir out of the data dir: that may be a network share, where a pid in a lock file means nothing.
 
 ## Files
 

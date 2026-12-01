@@ -61,21 +61,20 @@ export interface StatePaths {
 }
 
 /**
- * Picks a state dir on this machine for one app and one store, under `$XDG_STATE_HOME` (else `~/.local/state`).
+ * Picks a state dir on this machine for one app and one store, under `~/.local/state`.
  *
  * @param appName - The app, as the folder under the state home.
  * @param key - What tells its stores apart, such as the data dir's absolute path.
- * @param [env] - The environment, for XDG_STATE_HOME.
- * @returns `<state home>/<appName>/<hash of key>`.
+ * @returns `~/.local/state/<appName>/<hash of key>`.
  *
  * @remarks
  * Never inside the data dir: that may be a network share, where a pid in a lock file means nothing, and an app may
- * watch it for changes.
+ * watch it for changes. `XDG_STATE_HOME` has no say: MCP clients often don't pass it on, and the same store would then
+ * have two state dirs.
  */
-export function defaultStateDir(appName: string, key: string, env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state');
+export function defaultStateDir(appName: string, key: string): string {
   const hash = createHash('sha256').update(key).digest('hex').slice(0, KEY_HASH_LENGTH);
-  return path.join(home, appName, hash);
+  return path.join(homedir(), '.local', 'state', appName, hash);
 }
 
 /**
