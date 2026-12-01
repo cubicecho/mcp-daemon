@@ -37,13 +37,18 @@ export interface DaemonState {
 
 /** The two ways a server can hold the lock. */
 export const RunMode = { Serve: 'serve', Daemon: 'daemon' } as const;
+/** Either way a server can hold the lock. */
 export type RunMode = (typeof RunMode)[keyof typeof RunMode];
 
 /** The files of one state dir. */
 export interface StatePaths {
+  /** The state dir itself. */
   dir: string;
+  /** The lock: the owner's pid. */
   lock: string;
+  /** The state file, as `readState` reads it. */
   state: string;
+  /** What daemons wrote to stdout and stderr. */
   log: string;
 }
 
