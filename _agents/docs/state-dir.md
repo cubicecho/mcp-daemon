@@ -1,0 +1,42 @@
+# State dir and lifecycle
+
+Where the daemon's lock, state file and log are, how to choose the state dir, and when a daemon starts, stops and is replaced.
+
+One state dir is one owner of the store. Whatever decides which store is opened must decide the state dir too:
+
+```ts
+import path from 'node:path';
+import { type AppValues, defaultStateDir } from '@cubicecho/mcp-daemon';
+
+export function stateDir(values: AppValues): string {
+  return defaultStateDir('notes', path.resolve(String(values['data-dir'] ?? 'data')));
+}
+```
+
+`defaultStateDir(appName, key)` gives `<state home>/<appName>/<hash of key>`, where the state home is `$XDG_STATE_HOME`, else `~/.local/state`. The key is hashed as it is, so make it absolute. Keep the state dir out of the data dir: that may be a network share, where a pid in a lock file means nothing.
+
+## Files
+
+| File | Holds |
+| --- | --- |
+| `daemon.lock` | The owner's pid. Taken before `serve` is called, by the daemon and a foreground `serve` alike |
+| `daemon.json` | A `DaemonState`: pid, URL, version, mode, start time and the bridge token. Written once the server listens, readable by its owner only |
+| `daemon.log` | Everything daemons wrote to stdout and stderr, appended |
+
+A lock whose pid is dead was left by a crash, and the next start takes it over. `statePaths(dir)` gives the paths and `readState(paths)` reads the state file.
+
+## Start
+
+A new session reads the state file, and uses the server there when its process is alive and it answers HTTP. Otherwise it spawns `daemon run` with the app's flags, this process's environment and working directory, and waits up to `startTimeoutMs`. When several sessions start at once, the lock lets one daemon run, and they all use it. A daemon that exits during its start fails the session at once, with the end of the log.
+
+## Stop
+
+The daemon runs until `daemon stop` or a signal. It doesn't exit when the sessions close or when it is idle.
+
+`daemon stop` also stops a foreground `serve`, since it stops whatever owns the state dir. On SIGTERM or SIGINT the package calls the server's `close()`, then releases the lock and ends with exit code 0. After `stopTimeoutMs` the process is killed instead.
+
+## Upgrade
+
+A new session whose `version` differs from the running daemon's stops that daemon and starts its own, whether its version is newer or older. Sessions already open move to the new daemon and never replace one. A foreground `serve` is used as it is, whatever its version.
+
+After a crash, whichever session sends first starts its own version of the daemon, which may be the older one. An app whose store can't go back to an older version must refuse to open it in `serve`.
