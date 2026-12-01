@@ -122,6 +122,18 @@ describe('stdio mode', () => {
   });
 });
 
+describe("the app's flags", () => {
+  it('reach the daemon whatever their values are', async () => {
+    const labels = ['-x', '--port', 'a b', ''];
+    const flags = labels.map((label) => `--label=${label}`);
+    const started = await bin(['daemon', 'start', ...flags]);
+    expect(started.code, started.stderr).toBe(0);
+    const { pid } = (await readState(statePaths(stateDir))) ?? { pid: 0 };
+    const { stdout } = await run('ps', ['-o', 'args=', '-ww', '-p', String(pid)]);
+    expect(stdout).toContain(flags.join(' '));
+  });
+});
+
 describe('the daemon', () => {
   it('refuses a request without the bridge token', async () => {
     expect((await bin(['daemon', 'start'])).code).toBe(0);

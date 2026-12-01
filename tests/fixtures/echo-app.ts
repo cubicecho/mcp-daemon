@@ -49,7 +49,7 @@ function buildServer(): McpServer {
 const code = await runCli({
   name: 'echo-app',
   version: VERSION,
-  options: { 'state-dir': { type: 'string' } },
+  options: { 'state-dir': { type: 'string' }, label: { type: 'string', multiple: true } },
   stateDir: (values) => String(values['state-dir']),
   serve: async ({ host, port, bridgeToken }) => {
     if (process.env.ECHO_APP_FAILS === 'true') {

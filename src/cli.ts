@@ -92,7 +92,7 @@ function printUsage(app: McpCliApp): void {
  *
  * @param app - The app, for its flags.
  * @param values - Their values.
- * @returns The arguments, such as `['--data-dir', '/data']`.
+ * @returns The arguments, such as `['--data-dir=/data']`.
  */
 function appArgs(app: McpCliApp, values: AppValues): string[] {
   const args: string[] = [];
@@ -101,7 +101,8 @@ function appArgs(app: McpCliApp, values: AppValues): string[] {
       if (value === true) {
         args.push(`--${name}`);
       } else if (typeof value === 'string') {
-        args.push(`--${name}`, value);
+        // One argument, so that a value with a leading dash is not read as a flag.
+        args.push(`--${name}=${value}`);
       }
     }
   }
