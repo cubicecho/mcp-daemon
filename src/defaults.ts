@@ -13,9 +13,9 @@ export interface DaemonSettings {
    * file already says which process owns the store, so the app needs no route of its own for it.
    */
   healthPath: string;
-  /** The MCP endpoint a bridge forwards to, unless the app names another. */
+  /** The path of the MCP endpoint a bridge forwards to, unless the app's `endpoint` names another. */
   mcpPath: string;
-  /** The address a detached daemon listens on: loopback only. */
+  /** The address a detached daemon listens on. Anything but a loopback one lets other machines reach it. */
   daemonHost: string;
   /** How often a bridge looks whether the daemon it talks to is still the one running. */
   watchIntervalMs: number;

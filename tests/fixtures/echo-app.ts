@@ -49,16 +49,18 @@ function buildServer(): McpServer {
 const code = await runCli({
   name: 'echo-app',
   version: VERSION,
-  options: { 'state-dir': { type: 'string' } },
+  options: { 'state-dir': { type: 'string' }, label: { type: 'string', multiple: true } },
+  settings: JSON.parse(process.env.ECHO_APP_SETTINGS ?? '{}'),
   stateDir: (values) => String(values['state-dir']),
   serve: async ({ host, port, bridgeToken }) => {
     if (process.env.ECHO_APP_FAILS === 'true') {
       throw new Error('told to fail');
     }
+    await sleep(Number(process.env.ECHO_APP_START_MS ?? 0));
     const sessions = new Map<string, StreamableHTTPServerTransport>();
     const app = express();
     app.use(express.json());
-    app.all('/mcp', async (req, res) => {
+    app.all(process.env.ECHO_APP_PATH ?? '/mcp', async (req, res) => {
       if (req.headers.authorization !== `Bearer ${bridgeToken}`) {
         res.status(401).json({ error: 'unauthenticated' });
         return;
@@ -86,8 +88,10 @@ const code = await runCli({
     return {
       port: (listening.address() as AddressInfo).port,
       close: async () => {
+        await sleep(Number(process.env.ECHO_APP_CLOSE_MS ?? 0));
         listening.close();
         listening.closeAllConnections();
+        console.error('closed');
       },
     };
   },

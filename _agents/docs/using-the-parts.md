@@ -37,7 +37,7 @@ console.log(await client.callTool({ name: 'count', arguments: {} }));
 await client.close();
 ```
 
-`version` must be the app's own: with another, `ensureDaemon` stops the running daemon and starts `command`. Pass `isReplacing: false` to use the daemon that runs, whatever its version.
+`version` must be the app's own: with a newer one, or one that isn't semver, `ensureDaemon` stops the running daemon and starts `command`. Pass `isReplacing: false` to use the daemon that runs, whatever its version.
 
 ## Bridge with a source
 
