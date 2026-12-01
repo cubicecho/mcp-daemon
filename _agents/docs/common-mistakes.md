@@ -15,7 +15,6 @@ Mistakes that type-check and mostly fail silently, each with what happens and th
 - [runCli as a subcommand of a larger bin](#runcli-as-a-subcommand-of-a-larger-bin)
 - [App flags named like the package's](#app-flags-named-like-the-packages)
 - [Dropping the exit code](#dropping-the-exit-code)
-- [Moving the endpoint with settings](#moving-the-endpoint-with-settings)
 - [Serving on an IPv6 address](#serving-on-an-ipv6-address)
 - [Answering 400 to an unknown session](#answering-400-to-an-unknown-session)
 
@@ -108,10 +107,6 @@ With `runCli(app, process.argv.slice(3))` behind `my-app mcp`, the bridge spawns
 ## Dropping the exit code
 
 `await runCli(app)` without `process.exit` exits 0 for `daemon status` when nothing runs. Pass the code on: `process.exit(await runCli(app))`.
-
-## Moving the endpoint with settings
-
-`settings: { mcpPath: '/x' }` type-checks, and bridges still call `/mcp`. Give `endpoint: () => '/x'`.
 
 ## Serving on an IPv6 address
 

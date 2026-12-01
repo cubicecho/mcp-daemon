@@ -137,6 +137,39 @@ describe("the app's flags", () => {
   });
 });
 
+describe("the app's settings", () => {
+  it('move the endpoint', async () => {
+    const client = await stdioClient({ ECHO_APP_SETTINGS: '{"mcpPath":"/other"}', ECHO_APP_PATH: '/other' });
+    expect((await whoami(client)).version).toBe('1.0.0');
+    await client.close();
+  });
+
+  it('move the daemon to another address', async () => {
+    const env = { ECHO_APP_SETTINGS: '{"daemonHost":"localhost"}' };
+    expect((await bin(['daemon', 'start'], env)).code).toBe(0);
+    expect((await readState(statePaths(stateDir)))?.url).toMatch(/^http:\/\/localhost:\d+$/);
+  });
+
+  it.each([
+    { maxResends: 1, isResent: true },
+    { maxResends: 0, isResent: false },
+  ])('reach a bridge to --url: $maxResends resends', async ({ maxResends, isResent }) => {
+    expect((await bin(['daemon', 'start'])).code).toBe(0);
+    const state = await readState(statePaths(stateDir));
+    const flags = ['--url', `${state?.url}/mcp`, '--key', state?.token ?? ''];
+    const client = await stdioClient({ ECHO_APP_SETTINGS: JSON.stringify({ maxResends }) }, flags);
+    await bin(['daemon', 'stop']);
+    // Only a message that is sent again gets as far as looking for another server.
+    const failure: Error = await whoami(client).then(
+      () => new Error('answered'),
+      (error: Error) => error,
+    );
+    expect(failure.message.includes('Could not reach the server')).toBe(isResent);
+    expect(failure.message).toContain('fetch failed');
+    await client.close();
+  });
+});
+
 describe('--port', () => {
   it.each(['3458x', '-1', '1.5', '65536', ''])('refuses "%s"', async (port) => {
     const serve = run(process.execPath, [APP, 'serve', `--port=${port}`, '--state-dir', stateDir], {

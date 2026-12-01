@@ -37,7 +37,7 @@ export interface McpCliApp {
    * @param values - Every flag's value, the app's own included.
    * @returns The path, with its leading slash.
    *
-   * @defaultValue `DAEMON_DEFAULTS.mcpPath`
+   * @defaultValue The `mcpPath` of `settings`, or of `DAEMON_DEFAULTS`
    */
   endpoint?(values: AppValues): string;
   /**
@@ -88,6 +88,16 @@ function printUsage(app: McpCliApp): void {
       '  --key <key>      The API key to send to --url',
     ].join('\n'),
   );
+}
+
+/**
+ * Gives an app's settings.
+ *
+ * @param app - The app, for what it overrides.
+ * @returns Every setting.
+ */
+function settingsOf(app: McpCliApp): DaemonSettings {
+  return { ...DAEMON_DEFAULTS, ...app.settings };
 }
 
 /**
@@ -149,7 +159,7 @@ async function runStdio(app: McpCliApp, values: AppValues): Promise<number> {
   const key = typeof values.key === 'string' ? values.key : undefined;
   if (url !== undefined) {
     const headers: Record<string, string> = key === undefined ? {} : { Authorization: `Bearer ${key}` };
-    const bridge = await startBridge({ url, headers });
+    const bridge = await startBridge({ url, headers }, { settings: app.settings });
     await bridge.closed;
     return 0;
   }
@@ -161,7 +171,7 @@ async function runStdio(app: McpCliApp, values: AppValues): Promise<number> {
     command: daemonCommand(app, values),
     settings: app.settings,
   };
-  const endpoint = app.endpoint?.(values) ?? DAEMON_DEFAULTS.mcpPath;
+  const endpoint = app.endpoint?.(values) ?? settingsOf(app).mcpPath;
   const targetOf = (state: DaemonState): BridgeTarget => ({
     url: `${state.url}${endpoint}`,
     headers: { Authorization: `Bearer ${state.token}` },
@@ -241,7 +251,7 @@ export async function runCli(app: McpCliApp, argv: string[] = process.argv.slice
       version: app.version,
       serve,
       mode: RunMode.Daemon,
-      host: DAEMON_DEFAULTS.daemonHost,
+      host: settingsOf(app).daemonHost,
       port: 0,
     });
   }

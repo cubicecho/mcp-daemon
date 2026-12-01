@@ -50,6 +50,7 @@ const code = await runCli({
   name: 'echo-app',
   version: VERSION,
   options: { 'state-dir': { type: 'string' }, label: { type: 'string', multiple: true } },
+  settings: JSON.parse(process.env.ECHO_APP_SETTINGS ?? '{}'),
   stateDir: (values) => String(values['state-dir']),
   serve: async ({ host, port, bridgeToken }) => {
     if (process.env.ECHO_APP_FAILS === 'true') {
@@ -59,7 +60,7 @@ const code = await runCli({
     const sessions = new Map<string, StreamableHTTPServerTransport>();
     const app = express();
     app.use(express.json());
-    app.all('/mcp', async (req, res) => {
+    app.all(process.env.ECHO_APP_PATH ?? '/mcp', async (req, res) => {
       if (req.headers.authorization !== `Bearer ${bridgeToken}`) {
         res.status(401).json({ error: 'unauthenticated' });
         return;
