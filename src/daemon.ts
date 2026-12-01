@@ -172,16 +172,14 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   }
   const { lock } = taken;
   // From here on, so that a stop during the start still closes the store.
-  const signalled = new Promise<void>((resolve) => {
-    process.once('SIGTERM', resolve);
-    process.once('SIGINT', resolve);
-  });
+  const signals = listenForSignals();
   const bridgeToken = newToken();
   let server: RunningServer;
   try {
     server = await options.serve({ mode: options.mode, host: options.host, port: options.port, bridgeToken });
   } catch (error) {
     await lock.release();
+    signals.stop();
     throw error;
   }
   const isOwner = (await lock.isLost()) === false;
@@ -198,12 +196,38 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   }
 
   const watch = watchLock(lock);
-  const isLost = await Promise.race([signalled.then(() => false), watch.lost.then(() => true)]);
+  const isLost = await Promise.race([signals.received.then(() => false), watch.lost.then(() => true)]);
   watch.stop();
   log(isLost ? `Stopping: ${options.paths.lock} is no longer this process's` : 'Stopping');
   await server.close().catch((error: unknown) => log(`The server did not close cleanly: ${String(error)}`));
   await lock.release();
+  signals.stop();
   return isLost ? notOwnerCode : 0;
+}
+
+/**
+ * Waits for SIGTERM or SIGINT.
+ *
+ * @returns A promise that settles once one has come, and how to stop waiting.
+ *
+ * @remarks
+ * Later SIGTERMs are ignored, so that two sessions stopping one daemon don't cut its close short. A second SIGINT ends
+ * the process: that is a person who won't wait.
+ */
+function listenForSignals(): { received: Promise<void>; stop: () => void } {
+  let onSignal = () => {};
+  const received = new Promise<void>((resolve) => {
+    onSignal = resolve;
+    process.on('SIGTERM', onSignal);
+    process.once('SIGINT', onSignal);
+  });
+  return {
+    received,
+    stop: () => {
+      process.off('SIGTERM', onSignal);
+      process.off('SIGINT', onSignal);
+    },
+  };
 }
 
 /**
@@ -387,7 +411,7 @@ export async function ensureDaemon(options: EnsureDaemonOptions): Promise<Daemon
       throw new Error(`The daemon in ${paths.dir} was stopped while it was being started. Start it again.`);
     }
     if (child !== null && hasExited(child)) {
-      const isCleanExit = child.exitCode === 0;
+      const isCleanExit = child.exitCode === 0 || child.signalCode === 'SIGTERM';
       // A clean exit is a daemon that was replaced, unless the command is not one that runs a daemon.
       cleanExits += isCleanExit ? 1 : 0;
       const isExpected = child.exitCode === NOT_OWNER_EXIT_CODE || (isCleanExit && cleanExits <= MAX_CLEAN_EXITS);

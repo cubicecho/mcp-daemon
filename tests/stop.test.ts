@@ -134,6 +134,19 @@ describe('a daemon that no longer owns its state dir', () => {
   });
 });
 
+describe('a server that is closing', () => {
+  it('finishes when it is told to stop again, as by two sessions that replace it', async () => {
+    await bin(['daemon', 'start'], { ECHO_APP_CLOSE_MS: '500' });
+    const { pid } = (await readState(paths())) ?? { pid: 0 };
+    process.kill(pid, 'SIGTERM');
+    await vi.waitFor(async () => expect(await readFile(paths().log, 'utf8')).toContain('Stopping'), SETTLE);
+    process.kill(pid, 'SIGTERM');
+    await ended(pid);
+    expect(await readFile(paths().log, 'utf8')).toContain('closed');
+    expect(await lockHolder(paths())).toBeNull();
+  });
+});
+
 describe('daemon stop', () => {
   it('makes no state dir', async () => {
     expect(await stopDaemon(paths())).toBeNull();

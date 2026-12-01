@@ -88,8 +88,10 @@ const code = await runCli({
     return {
       port: (listening.address() as AddressInfo).port,
       close: async () => {
+        await sleep(Number(process.env.ECHO_APP_CLOSE_MS ?? 0));
         listening.close();
         listening.closeAllConnections();
+        console.error('closed');
       },
     };
   },

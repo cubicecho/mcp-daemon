@@ -34,7 +34,7 @@ A new session reads the state file, and uses the server there when its process r
 
 The daemon runs until `daemon stop` or a signal. It doesn't exit when the sessions close or when it is idle.
 
-`daemon stop` also stops a foreground `serve`, since it stops whatever owns the state dir. On SIGTERM or SIGINT the package calls the server's `close()`, then releases the lock and ends with exit code 0. After `stopTimeoutMs` the process is killed instead. An owner that is still starting finishes `serve` first, and `daemon stop` gives it `startTimeoutMs` more.
+`daemon stop` also stops a foreground `serve`, since it stops whatever owns the state dir. On SIGTERM or SIGINT the package calls the server's `close()`, then releases the lock and ends with exit code 0. A second SIGTERM doesn't cut that short; a second Ctrl-C does. After `stopTimeoutMs` the process is killed instead. An owner that is still starting finishes `serve` first, and `daemon stop` gives it `startTimeoutMs` more.
 
 No start that began before a `daemon stop` owns the state dir after it, not even one whose process comes up late. Whatever starts afterwards, such as the next request of an open session, starts a daemon as usual.
 
