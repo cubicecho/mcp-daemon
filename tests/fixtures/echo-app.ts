@@ -55,6 +55,7 @@ const code = await runCli({
     if (process.env.ECHO_APP_FAILS === 'true') {
       throw new Error('told to fail');
     }
+    await sleep(Number(process.env.ECHO_APP_START_MS ?? 0));
     const sessions = new Map<string, StreamableHTTPServerTransport>();
     const app = express();
     app.use(express.json());

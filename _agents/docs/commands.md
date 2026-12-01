@@ -7,14 +7,14 @@ The commands and flags `runCli` gives the bin, what each prints and exits with, 
 | Command | Does | Exit code |
 | --- | --- | --- |
 | none, or `stdio` | An MCP server on stdin and stdout, bridged to the local daemon, which it starts if none runs | 0 once stdin closes |
-| `serve` | The app's HTTP server in the foreground, until SIGTERM or SIGINT | 0 after a clean stop, 1 when another process holds the lock |
+| `serve` | The app's HTTP server in the foreground, until SIGTERM or SIGINT | 0 after a clean stop, 1 when another process holds the lock, or the lock is lost |
 | `daemon start` | Starts the daemon detached and waits until it answers, or finds the one that runs | 0 |
-| `daemon stop` | SIGTERM to the process that owns the state dir, then SIGKILL after `stopTimeoutMs` | 0, also when nothing runs |
+| `daemon stop` | Ends every start under way; SIGTERM to the process that owns the state dir, then SIGKILL after `stopTimeoutMs` | 0, also when nothing runs |
 | `daemon status` | Prints mode, version, pid, URL and start time | 0 when running, 1 when not |
 | `--help`, `-h` or `help` | Prints the usage | 0 |
 | Anything else | Prints the usage | 1 |
 
-`daemon run` is what a bridge spawns, and isn't in the usage text. It exits 75 when another process holds the lock.
+`daemon run` is what a bridge spawns, and isn't in the usage text. It exits 75 when another process holds the lock, a stop ended its start, or the lock is lost.
 
 Everything the package prints goes to stderr, `daemon status` included. stdout carries only MCP messages.
 

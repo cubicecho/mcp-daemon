@@ -12,7 +12,6 @@ library; the app's bin calls it.
 | `npm run check:biome` | biome, writing its fixes; CI runs `npx biome ci .`, which writes none |
 | `npm run check:types` | `tsc --noEmit` over src and tests |
 | `npm test` | vitest, one pass; `tests/` spawns `tests/fixtures/echo-app.ts` as real processes |
-| `npm test -- --testTimeout=60000` | the same where starting a process is slow, such as a checkout on a network share |
 | `npm run build` | emits `dist/` |
 | `npm run llms` | writes `llms.txt` from `_agents/docs/` and the exports; gitignored |
 | `npm run docs:check` | page sizes, links, the README pointer, and what ships; run `llms` first |
@@ -58,6 +57,8 @@ Node >= 22.18, ESM only, strict TypeScript, Biome, Vitest. `@modelcontextprotoco
 
 - Send a `tools/call` again once the server may have taken it.
 - Take a lock outside `acquireLock`, or remove another's outside `removeDeadLock`: two owners means a corrupt store.
+- Start the server without `acquireLockInEpoch`, or look for an owner to stop before `endEpoch`: a start could outlive
+  the stop.
 - Signal a process that `presenceOf` does not say is `Running`.
 - Commit `llms.txt` or `_agents/docs/exports/`, or edit the version or `CHANGELOG.md`; releases write those.
 - Add `Co-Authored-By` trailers or other AI attribution.

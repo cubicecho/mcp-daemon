@@ -21,19 +21,24 @@ export function stateDir(values: AppValues): string {
 | --- | --- |
 | `daemon.lock` | The owner's pid and when that process started. Taken before `serve` is called, by the daemon and a foreground `serve` alike |
 | `daemon.json` | A `DaemonState`: pid, process start, URL, version, mode, start time and the bridge token. Written once the server listens, readable by its owner only |
+| `daemon.epoch` | A random name that each `daemon stop` replaces. A start takes the lock only while the epoch it began in lasts |
 | `daemon.log` | Everything daemons wrote to stdout and stderr, appended |
 
 A lock whose process is gone was left by a crash, and the next start takes it over. A process that only has the same pid is told apart by when it started, on Linux and macOS. Elsewhere a lock whose pid is in use counts as held, and `daemon stop` and the upgrade refuse to signal it and say which files to delete. `statePaths(dir)` gives the paths and `readState(paths)` reads the state file.
 
 ## Start
 
-A new session reads the state file, and uses the server there when its process runs and it answers HTTP. Otherwise it spawns `daemon run` with the app's flags, this process's environment and working directory, and waits up to `startTimeoutMs`. When several sessions start at once, the lock lets one daemon run, and they all use it. A daemon that exits during its start fails the session at once, with the end of the log.
+A new session reads the state file, and uses the server there when its process runs and it answers HTTP. Otherwise it spawns `daemon run` with the app's flags, this process's environment and working directory, and waits up to `startTimeoutMs`. When several sessions start at once, the lock lets one daemon run, and they all use it. A daemon that exits during its start fails the session at once, with the end of the log. A `daemon stop` while the session waits fails it too.
 
 ## Stop
 
 The daemon runs until `daemon stop` or a signal. It doesn't exit when the sessions close or when it is idle.
 
-`daemon stop` also stops a foreground `serve`, since it stops whatever owns the state dir. On SIGTERM or SIGINT the package calls the server's `close()`, then releases the lock and ends with exit code 0. After `stopTimeoutMs` the process is killed instead.
+`daemon stop` also stops a foreground `serve`, since it stops whatever owns the state dir. On SIGTERM or SIGINT the package calls the server's `close()`, then releases the lock and ends with exit code 0. After `stopTimeoutMs` the process is killed instead. An owner that is still starting finishes `serve` first, and `daemon stop` gives it `startTimeoutMs` more.
+
+No start that began before a `daemon stop` owns the state dir after it, not even one whose process comes up late. Whatever starts afterwards, such as the next request of an open session, starts a daemon as usual.
+
+A server whose state dir is removed, or whose lock becomes another's, closes and ends by itself within about a second. Its exit code is that of a server that may not own the store.
 
 ## Upgrade
 

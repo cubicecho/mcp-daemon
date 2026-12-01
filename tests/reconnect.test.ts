@@ -27,11 +27,6 @@ const RECONNECT_MS = 10_000;
 
 /** Long enough for a dead process's sockets to be seen closed, shorter than the bridge's watch. */
 const SOCKETS_CLOSED_MS = 100;
-/** Each test starts real processes. */
-const PROCESS_TEST_TIMEOUT_MS = 30_000;
-
-vi.setConfig({ testTimeout: PROCESS_TEST_TIMEOUT_MS, hookTimeout: PROCESS_TEST_TIMEOUT_MS });
-
 let stateDir: string;
 let clients: Client[];
 

@@ -16,8 +16,12 @@ const PRIVATE_FILE_MODE = 0o600;
 const PRIVATE_DIR_MODE = 0o700;
 /** Bytes of randomness in a bridge token. */
 const TOKEN_BYTES = 32;
-/** Bytes of randomness in the name of a lock file being written. */
-const CLAIM_NAME_BYTES = 6;
+/** Bytes of randomness in the name of a file being written. */
+const TEMPORARY_NAME_BYTES = 6;
+/** Bytes of randomness in an epoch. */
+const EPOCH_BYTES = 12;
+/** The file that holds the epoch. */
+const EPOCH_FILE = 'daemon.epoch';
 /** Hex characters of the key's hash that name its state dir. */
 const KEY_HASH_LENGTH = 12;
 
@@ -123,6 +127,29 @@ export async function readState(paths: StatePaths): Promise<DaemonState | null> 
 }
 
 /**
+ * Writes a file in one step, owner-only.
+ *
+ * @param file - The file, made or replaced.
+ * @param text - What to write.
+ * @returns Nothing once it is in place.
+ */
+async function replaceFile(file: string, text: string): Promise<void> {
+  const temporary = temporaryName(file);
+  await writeFile(temporary, text, { mode: PRIVATE_FILE_MODE });
+  await rename(temporary, file);
+}
+
+/**
+ * Names a file to write aside, next to the one it becomes.
+ *
+ * @param file - The file it becomes.
+ * @returns A name no other write uses.
+ */
+function temporaryName(file: string): string {
+  return `${file}.${process.pid}.${randomBytes(TEMPORARY_NAME_BYTES).toString('hex')}.tmp`;
+}
+
+/**
  * Writes the state file atomically, owner-only.
  *
  * @param paths - The state dir's files.
@@ -130,37 +157,36 @@ export async function readState(paths: StatePaths): Promise<DaemonState | null> 
  * @returns Nothing once it is in place.
  */
 export async function writeState(paths: StatePaths, state: DaemonState): Promise<void> {
-  const temporary = `${paths.state}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: PRIVATE_FILE_MODE });
-  await rename(temporary, paths.state);
+  await replaceFile(paths.state, `${JSON.stringify(state, null, 2)}\n`);
 }
 
 /** Who holds a lock. */
-export interface LockHolder {
-  /** The pid the lock names. */
-  pid: number;
+export interface LockHolder extends ProcessId {
   /** Whether that is the process that took the lock; false where the platform cannot tell. */
   isProven: boolean;
 }
 
 /** A held lock. */
 export interface Lock {
+  /** Tells whether the lock is gone or another's: someone removed it. */
+  isLost(): Promise<boolean>;
   /** Gives the lock up and removes the state file with it, unless they are another's by now. */
   release(): Promise<void>;
 }
 
 /**
- * Makes a file that names this process, unless it exists.
+ * Makes a file, unless it exists.
  *
  * @param file - The file to make.
+ * @param text - What it holds.
  * @returns True when this call made it.
  *
  * @remarks
- * Written aside and hard-linked into place, so nobody ever reads the file before the process is in it.
+ * Written aside and hard-linked into place, so nobody ever reads the file before the text is in it.
  */
-async function claim(file: string): Promise<boolean> {
-  const temporary = `${file}.${process.pid}.${randomBytes(CLAIM_NAME_BYTES).toString('hex')}.tmp`;
-  await writeFile(temporary, JSON.stringify(await ownProcess()), { mode: PRIVATE_FILE_MODE });
+async function placeFile(file: string, text: string): Promise<boolean> {
+  const temporary = temporaryName(file);
+  await writeFile(temporary, text, { mode: PRIVATE_FILE_MODE });
   try {
     await link(temporary, file);
     return true;
@@ -168,10 +194,75 @@ async function claim(file: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
       return false;
     }
-    throw new Error(`Could not take the lock ${file}`, { cause: error });
+    throw new Error(`Could not make ${file}`, { cause: error });
   } finally {
     await rm(temporary, { force: true });
   }
+}
+
+/**
+ * Takes a lock file, unless it is taken.
+ *
+ * @param file - The lock file.
+ * @returns True when this process has it now.
+ */
+async function claim(file: string): Promise<boolean> {
+  return placeFile(file, JSON.stringify(await ownProcess()));
+}
+
+/**
+ * Names the epoch file of a state dir.
+ *
+ * @param paths - The state dir's files.
+ * @returns Its path.
+ */
+function epochFile(paths: StatePaths): string {
+  return path.join(paths.dir, EPOCH_FILE);
+}
+
+/**
+ * Reads the state dir's epoch, which each `daemon stop` ends.
+ *
+ * @param paths - The state dir's files.
+ * @returns The epoch, or null when there is none, as in a state dir that was removed.
+ */
+export function readEpoch(paths: StatePaths): Promise<string | null> {
+  return readIfPresent(epochFile(paths));
+}
+
+/**
+ * Gives the epoch a start begins in. The start may only take the lock while that epoch lasts.
+ *
+ * @param paths - The state dir's files; the dir is made when there is none.
+ * @returns The epoch.
+ */
+export async function beginEpoch(paths: StatePaths): Promise<string> {
+  await ensureStateDir(paths);
+  const epoch = newEpoch();
+  const isFirst = await placeFile(epochFile(paths), epoch);
+  return isFirst ? epoch : ((await readEpoch(paths)) ?? epoch);
+}
+
+/**
+ * Ends the epoch, so that no start that has begun takes the lock any more.
+ *
+ * @param paths - The state dir's files; nothing happens when there is no such dir.
+ * @returns Nothing once it has ended.
+ */
+export async function endEpoch(paths: StatePaths): Promise<void> {
+  const hasBegun = (await readEpoch(paths)) !== null;
+  if (hasBegun) {
+    await replaceFile(epochFile(paths), newEpoch());
+  }
+}
+
+/**
+ * Makes a fresh epoch.
+ *
+ * @returns A random name for it.
+ */
+function newEpoch(): string {
+  return randomBytes(EPOCH_BYTES).toString('hex');
 }
 
 /**
@@ -243,7 +334,7 @@ export async function lockHolder(paths: StatePaths): Promise<LockHolder | null> 
     return null;
   }
   const presence = await presenceOf(written);
-  return presence === Presence.Gone ? null : { pid: written.pid, isProven: presence === Presence.Running };
+  return presence === Presence.Gone ? null : { ...written, isProven: presence === Presence.Running };
 }
 
 /**
@@ -296,11 +387,12 @@ export async function acquireLock(paths: StatePaths): Promise<{ lock: Lock } | {
     }
     await removeDeadLock(paths.lock, [paths.state]);
   }
+  const isLost = async () => (await isOwnLock(paths.lock)) === false;
   return {
     lock: {
+      isLost,
       release: async () => {
-        const isLost = (await isOwnLock(paths.lock)) === false;
-        if (isLost) {
+        if (await isLost()) {
           return;
         }
         await rm(paths.state, { force: true });
