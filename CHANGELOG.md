@@ -1,3 +1,16 @@
+# [0.2.0](https://github.com/cubicecho/mcp-daemon/compare/v0.1.1...v0.2.0) (2026-12-04)
+
+
+### Features
+
+* bridge both MCP protocol eras on SDK v2 ([b10bd34](https://github.com/cubicecho/mcp-daemon/commit/b10bd3479810371951b0e2f06f7f758d4b48ccc6))
+
+
+### BREAKING CHANGES
+
+* the MCP SDK peer is now @modelcontextprotocol/client and
+@modelcontextprotocol/server ^2.4 instead of @modelcontextprotocol/sdk.
+
 ## [0.1.1](https://github.com/cubicecho/mcp-daemon/compare/v0.1.0...v0.1.1) (2026-11-30)
 
 
