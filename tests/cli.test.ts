@@ -3,9 +3,10 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MODERN_PROTOCOL_VERSION, ProtocolEra } from '@cubicecho/mcp-host';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readState, statePaths } from '../src/index.ts';
 import { isAlive } from '../src/state.ts';
 
@@ -15,6 +16,11 @@ const APP = path.join(import.meta.dirname, 'fixtures', 'echo-app.ts');
 const PRIVATE_FILE_MODE = 0o600;
 /** The permission bits of a file mode. */
 const PERMISSION_BITS = 0o777;
+
+/** Each test starts real processes, and a pinned client probes in one more. */
+const PROCESS_TEST_TIMEOUT_MS = 30_000;
+
+vi.setConfig({ testTimeout: PROCESS_TEST_TIMEOUT_MS, hookTimeout: PROCESS_TEST_TIMEOUT_MS });
 
 let stateDir: string;
 
@@ -40,18 +46,24 @@ async function bin(args: string[], env: Record<string, string> = {}): Promise<{ 
 /**
  * Connects an MCP client to the echo app's stdio mode, as an MCP client config would start it.
  *
+ * @param era - Pinned to 2026-07-28, or the 2025-era handshake.
  * @param [env] - Extra environment.
  * @param [extraArgs] - Flags after --state-dir.
  * @returns The connected client.
  */
-async function stdioClient(env: Record<string, string> = {}, extraArgs: string[] = []): Promise<Client> {
+async function stdioClient(
+  era: ProtocolEra,
+  env: Record<string, string> = {},
+  extraArgs: string[] = [],
+): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [APP, '--state-dir', stateDir, ...extraArgs],
     env: { ...(process.env as Record<string, string>), ...env },
     stderr: 'pipe',
   });
-  const client = new Client({ name: 'test', version: '1.0.0' });
+  const mode = era === ProtocolEra.Modern ? { pin: MODERN_PROTOCOL_VERSION } : 'legacy';
+  const client = new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } });
   await client.connect(transport);
   return client;
 }
@@ -77,9 +89,9 @@ afterEach(async () => {
   await rm(stateDir, { recursive: true, force: true });
 });
 
-describe('stdio mode', () => {
+describe.each([ProtocolEra.Legacy, ProtocolEra.Modern])('stdio mode, %s client', (era) => {
   it('starts one daemon that every bridge shares, and leaves it running when they close', async () => {
-    const [first, second] = await Promise.all([stdioClient(), stdioClient()]);
+    const [first, second] = await Promise.all([stdioClient(era), stdioClient(era)]);
 
     const tools = await first.listTools();
     expect(tools.tools.map((tool) => tool.name)).toContain('whoami');
@@ -96,7 +108,7 @@ describe('stdio mode', () => {
     expect(isAlive(a.pid)).toBe(true);
 
     // A later session reuses it.
-    const third = await stdioClient();
+    const third = await stdioClient(era);
     expect((await whoami(third)).pid).toBe(a.pid);
     await third.close();
   });
@@ -105,7 +117,7 @@ describe('stdio mode', () => {
     expect((await bin(['daemon', 'start'], { ECHO_APP_VERSION: '1.0.0' })).code).toBe(0);
     const old = await readState(statePaths(stateDir));
 
-    const client = await stdioClient({ ECHO_APP_VERSION: '2.0.0' });
+    const client = await stdioClient(era, { ECHO_APP_VERSION: '2.0.0' });
     const now = await whoami(client);
     expect(now.version).toBe('2.0.0');
     expect(now.pid).not.toBe(old?.pid);
@@ -116,7 +128,7 @@ describe('stdio mode', () => {
   it('bridges to --url with --key, starting nothing', async () => {
     expect((await bin(['daemon', 'start'])).code).toBe(0);
     const state = await readState(statePaths(stateDir));
-    const client = await stdioClient({}, ['--url', `${state?.url}/mcp`, '--key', state?.token ?? '']);
+    const client = await stdioClient(era, {}, ['--url', `${state?.url}/mcp`, '--key', state?.token ?? '']);
     expect((await whoami(client)).pid).toBe(state?.pid);
     await client.close();
   });

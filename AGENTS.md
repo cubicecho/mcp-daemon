@@ -7,7 +7,7 @@ A library: one bin, three run modes (`stdio`, `serve`, `daemon`) for an MCP app 
 | --- | --- |
 | `src/cli.ts` | `runCli`: parses the command and dispatches |
 | `src/daemon.ts` | `runServer` (lock, serve, state file, wait for a signal), `ensureDaemon`, `stopDaemon` |
-| `src/bridge.ts` | `startBridge`: stdio ⇄ streamable HTTP, messages passed unchanged, reconnecting when the server goes |
+| `src/bridge.ts` | `startBridge`: stdio ⇄ streamable HTTP, messages passed unchanged, reconnecting when the server goes; the client's era (2025 `initialize` or 2026-07-28) decides what carries over |
 | `src/messages.ts` | reading JSON-RPC messages, as far as reconnecting needs |
 | `src/state.ts` | the state dir: lock, state file, `defaultStateDir` |
 | `src/defaults.ts` | `DAEMON_DEFAULTS`: timeouts and paths |
@@ -16,7 +16,7 @@ A library: one bin, three run modes (`stdio`, `serve`, `daemon`) for an MCP app 
 
 ```bash
 npm run check   # biome check --write, then tsc --noEmit
-npm test        # vitest run: tests/ spawns tests/fixtures/echo-app.ts as real processes
+npm test        # vitest run: tests/ spawns tests/fixtures/echo-app.ts as real processes, with clients of both eras
 npm run build   # tsc -p tsconfig.build.json into dist/
 ```
 
