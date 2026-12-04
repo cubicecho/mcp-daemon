@@ -20,6 +20,12 @@ MCP client C ─stdio─► bridge ─┘
 
 ## Using it
 
+```sh
+npm install @cubicecho/mcp-daemon @modelcontextprotocol/client @modelcontextprotocol/server
+```
+
+The MCP SDK is a peer, at v2 (`^2.4`): the bridge uses its streamable HTTP client and stdio server transports.
+
 The app's bin hands `runCli` its version, its own flags, where to keep the daemon's files, and how to start its
 HTTP server:
 
@@ -65,14 +71,22 @@ An MCP client config then runs the bin with no command:
 - **Upgrades.** A new session whose version differs from a running daemon's stops it and starts its own. Sessions
   already running move to the new daemon and never replace one. A foreground `serve` is used as it is.
 - **The bridge** passes JSON-RPC messages unchanged between the SDK's stdio server transport and its streamable HTTP
-  client transport, setting the negotiated protocol version on the HTTP side. Server-to-client notifications reach
-  the client through the HTTP side's SSE stream when the app serves live sessions.
-- **Reconnecting.** When the daemon crashes, stops or is replaced, the bridge connects to the next one and repeats the
-  client's handshake, resource subscriptions and log level, then sends `list_changed` and resource updates so the
-  client fetches again. It looks at the state file every second, and an idle bridge starts nothing: after `daemon
-  stop`, the next request does. Requests under way are sent again once, except a tool call the daemon may have taken:
-  the client gets an error, because the call may have had its effect. With `--url`, a bridge reconnects when a send
-  fails.
+  client transport. It reads the client's protocol era from its first message:
+  - **A 2025-era client** opens with `initialize`. The bridge sets the negotiated protocol version on the HTTP side,
+    and server-to-client notifications reach the client through the HTTP side's SSE stream when the app serves live
+    sessions.
+  - **A 2026-07-28 client** opens with anything else. Each of its requests carries the protocol version and its
+    capabilities in its `_meta` envelope, which the HTTP side turns into headers, so nothing is negotiated and nothing
+    is cached. Change notifications come on the `subscriptions/listen` streams it opens.
+- **Reconnecting.** When the daemon crashes, stops or is replaced, the bridge connects to the next one. It looks at the
+  state file every second, and an idle bridge starts nothing: after `daemon stop`, the next request does. Requests
+  under way are sent again once, except a tool call the daemon may have taken: the client gets an error, because the
+  call may have had its effect. With `--url`, a bridge reconnects when a send fails. What else carries over depends on
+  the era:
+  - **2025-era:** the bridge repeats the client's handshake, resource subscriptions and log level, then sends
+    `list_changed` and resource updates so the client fetches again.
+  - **2026-07-28:** there is no handshake to repeat. Open `subscriptions/listen` streams wait for the next daemon,
+    without starting one, and are opened there again under the same request id.
 
 `defaultStateDir(app, key)` puts the state dir under `$XDG_STATE_HOME` (else `~/.local/state`), named by a hash of
 the key. Keep it out of the data dir: that may be a network share, where a pid in a lock file means nothing.
@@ -85,3 +99,5 @@ The timeouts and paths are in `DAEMON_DEFAULTS`; override any of them with `sett
 - With `--url`, a server lost while a request is under way is not noticed until the next send.
 - After a crash, whichever session sends first starts its own version of the daemon, which may be the older one.
 - Windows is untested (detached spawn and signals differ).
+- A 2026-07-28 client is not told what changed while its daemon was gone: its change streams resume on the next
+  daemon, but nothing is sent for the gap.

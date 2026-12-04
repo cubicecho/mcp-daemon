@@ -1,9 +1,4 @@
-import type {
-  JSONRPCMessage,
-  JSONRPCNotification,
-  JSONRPCRequest,
-  RequestId,
-} from '@modelcontextprotocol/sdk/types.js';
+import type { JSONRPCMessage, JSONRPCNotification, JSONRPCRequest, RequestId } from '@modelcontextprotocol/client';
 
 // Reading the JSON-RPC messages a bridge passes on. It parses no more of them than reconnecting needs.
 
@@ -17,6 +12,8 @@ export const Method = {
   Initialized: 'notifications/initialized',
   Cancelled: 'notifications/cancelled',
   ResourceUpdated: 'notifications/resources/updated',
+  /** A 2026-07-28 change stream: held open, and opened again on the next server. */
+  Listen: 'subscriptions/listen',
 } as const;
 
 /** The server's lists that a client may hold a copy of, by the capability that announces changes to them. */

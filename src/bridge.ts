@@ -1,9 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { JSONRPCMessage, JSONRPCRequest, RequestId } from '@modelcontextprotocol/sdk/types.js';
+import type { JSONRPCMessage, JSONRPCRequest, RequestId, Transport } from '@modelcontextprotocol/client';
+import { SdkHttpError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { DAEMON_DEFAULTS, type DaemonSettings } from './defaults.ts';
 import { answerOf, errorAnswer, isNotification, isRequest, Method, refreshNotifications } from './messages.ts';
 
@@ -44,6 +43,17 @@ export interface Bridge {
   closed: Promise<void>;
   close(): Promise<void>;
 }
+
+/**
+ * The protocol era of the client on the other end of stdio, read from its first message.
+ *
+ * - `legacy`: it opened with `initialize` (2025 and earlier). The handshake, subscriptions and log level are
+ *   repeated to each new server.
+ * - `modern`: anything else (2026-07-28). Every request carries what the server needs in its `_meta` envelope,
+ *   so a new server needs no handshake and every message passes through unchanged.
+ */
+const ClientEra = { Unknown: 'unknown', Legacy: 'legacy', Modern: 'modern' } as const;
+type ClientEra = (typeof ClientEra)[keyof typeof ClientEra];
 
 /** One connection to one server process. */
 interface Connection {
@@ -93,8 +103,8 @@ const OWN_ID_PREFIX = 'mcp-daemon:';
  * @returns The kind of failure.
  */
 function failureOf(error: unknown): SendFailure {
-  if (error instanceof StreamableHTTPError) {
-    return REFUSED_STATUSES.includes(error.code) ? SendFailure.Refused : SendFailure.Answered;
+  if (error instanceof SdkHttpError) {
+    return REFUSED_STATUSES.includes(error.status) ? SendFailure.Refused : SendFailure.Answered;
   }
   const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
   if (cause?.code === CONNECTION_REFUSED) {
@@ -142,6 +152,8 @@ class ReconnectingBridge implements Bridge {
   private readonly session = new Map<string, JSONRPCRequest>();
   /** Numbers the bridge's own requests. */
   private ownRequests = 0;
+  /** The client's era, once its first message has come. */
+  private era: ClientEra = ClientEra.Unknown;
 
   /**
    * Sets the bridge up; `start` connects it.
@@ -169,10 +181,6 @@ class ReconnectingBridge implements Bridge {
     this.client.onmessage = (message: JSONRPCMessage) => this.onClientMessage(message);
     this.client.onclose = () => void this.close();
     this.client.onerror = (error) => console.error(`[mcp-daemon] stdio: ${error.message}`);
-    if (ends.client === undefined) {
-      // The SDK's stdio transport does not report the client hanging up; stdin ending is that.
-      process.stdin.once('end', () => void this.close());
-    }
     this.connecting = this.open(target, ends.server);
     await this.connecting;
     await this.client.start();
@@ -203,6 +211,10 @@ class ReconnectingBridge implements Bridge {
    * @param message - The message.
    */
   private onClientMessage(message: JSONRPCMessage): void {
+    if (this.era === ClientEra.Unknown) {
+      const isHandshake = isRequest(message) && message.method === Method.Initialize;
+      this.era = isHandshake ? ClientEra.Legacy : ClientEra.Modern;
+    }
     if (isRequest(message)) {
       const entry: Pending = { message, connection: null, resends: 0 };
       this.pending.set(message.id, entry);
@@ -430,7 +442,28 @@ class ReconnectingBridge implements Bridge {
       throw new Error('The bridge is closed');
     }
     this.current = connection;
+    this.sendParked();
     return connection;
+  }
+
+  /**
+   * Sends the requests that waited for a server: a modern client's open `subscriptions/listen` streams.
+   */
+  private sendParked(): void {
+    const parked = [...this.pending.values()].filter((entry) => this.isParked(entry));
+    for (const entry of parked) {
+      void this.request(entry);
+    }
+  }
+
+  /**
+   * Tells whether a request waits for the next server rather than starting one.
+   *
+   * @param entry - The request.
+   * @returns True for a modern client's `subscriptions/listen` that lost its server.
+   */
+  private isParked(entry: Pending): boolean {
+    return entry.connection === null && entry.message.method === Method.Listen && entry.resends > 0;
   }
 
   /**
@@ -515,6 +548,11 @@ class ReconnectingBridge implements Bridge {
     for (const entry of lost) {
       if (entry.message.method === Method.CallTool) {
         this.fail(entry, 'The server went away during this call. It may or may not have taken effect.');
+      } else if (this.era === ClientEra.Modern && entry.message.method === Method.Listen) {
+        // A change stream is held open, not answered: it waits for the next server instead of starting one,
+        // as a legacy client's subscriptions do, and is opened there again.
+        entry.connection = null;
+        entry.resends += 1;
       } else {
         this.resend(entry, 'The server went away before it answered.');
       }
@@ -573,7 +611,12 @@ class ReconnectingBridge implements Bridge {
       if (isGone) {
         this.lose(watched);
       }
-      const isBack = found !== null && this.current === null && this.initialize !== null;
+      // A legacy session waits to be repeated; a modern client waits only through its open change streams.
+      const isWaited =
+        this.era === ClientEra.Legacy
+          ? this.initialize !== null
+          : [...this.pending.values()].some((entry) => this.isParked(entry));
+      const isBack = found !== null && this.current === null && isWaited;
       if (isBack) {
         await this.connect();
       }
@@ -618,9 +661,14 @@ class ReconnectingBridge implements Bridge {
  * @returns The bridge, once both sides have started.
  *
  * @remarks
- * When the server goes away, the bridge connects to the next one and repeats the client's handshake, subscriptions
- * and log level, so the client notices nothing but the `list_changed` notifications that follow. A request that was
- * under way is sent again, except a tool call the server may have taken: the client gets an error for that.
+ * The client's era is read from its first message. A 2025-era client (one that opens with `initialize`) is
+ * carried across servers: when one goes away, the bridge connects to the next and repeats the client's handshake,
+ * subscriptions and log level, so the client notices nothing but the `list_changed` notifications that follow. A
+ * 2026-07-28 client carries everything in each request, so its messages pass through unchanged and a new server
+ * needs no handshake; its open `subscriptions/listen` streams are opened again on the next server.
+ *
+ * Either way, a request that was under way is sent again, except a tool call the server may have taken: the client
+ * gets an error for that.
  * stdout carries only MCP messages; anything the bridge has to say goes to stderr.
  */
 export async function startBridge(target: BridgeTarget, options: BridgeOptions = {}): Promise<Bridge> {

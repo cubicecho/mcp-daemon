@@ -47,12 +47,12 @@
     "test:watch": "vitest",
     "coverage": "vitest run --coverage"
   },
-  "peerDependencies": {
-    "@modelcontextprotocol/sdk": ">=1.20"
-  },
   "devDependencies": {
     "@biomejs/biome": "2.5.12",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@cubicecho/mcp-host": "^1.0.0",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
     "@semantic-release/changelog": "^7.0.0",
     "@semantic-release/git": "^11.0.1",
     "@types/express": "^5.0.0",
@@ -63,5 +63,9 @@
     "typescript": "^7.0.2",
     "vitest": "^4.1.12",
     "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/server": "^2.4.0"
   }
 }
