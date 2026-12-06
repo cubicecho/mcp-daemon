@@ -43,13 +43,23 @@ export type Serve = (options: ServeOptions) => Promise<RunningServer>;
 
 /** How a run of the server is set up. */
 export interface RunServerOptions {
+  /** The state dir's files. */
   paths: StatePaths;
+  /** The app's version, for the state file. */
   version: string;
+  /** Starts the app's HTTP server. */
   serve: Serve;
+  /** `serve` in the foreground, or `daemon` detached. */
   mode: RunMode;
+  /** The address to listen on; undefined lets the app choose. */
   host: string | undefined;
+  /** The port to listen on; 0 for any free one, undefined lets the app choose. */
   port: number | undefined;
-  /** Writes progress; stderr by default. */
+  /**
+   * Writes a line of progress.
+   *
+   * @defaultValue `console.error`
+   */
   log?: (line: string) => void;
 }
 
@@ -99,16 +109,23 @@ export async function runServer(options: RunServerOptions): Promise<number> {
 
 /** How a bridge finds or starts the daemon. */
 export interface EnsureDaemonOptions {
+  /** The state dir's files. */
   paths: StatePaths;
+  /** The app's version, compared with the running daemon's. */
   version: string;
   /** The command that runs `daemon run` for this app, as [file, ...args]. */
   command: readonly string[];
   /**
    * Whether a daemon of another version is stopped and replaced.
    *
-   * @defaultValue true
+   * @defaultValue `true`
    */
   isReplacing?: boolean;
+  /**
+   * Overrides of the timeouts and paths.
+   *
+   * @defaultValue `DAEMON_DEFAULTS`
+   */
   settings?: Partial<DaemonSettings>;
 }
 
@@ -180,10 +197,12 @@ function hasExited(child: ChildProcess): boolean {
  *
  * @param options - The state dir, this app's version and how to start it.
  * @returns The running server's state.
+ * @throws If the daemon it started exits, or none answers in time.
  *
  * @remarks
  * Two bridges starting at once may both spawn a daemon; the lock lets one of them run, the other exits, and both
- * bridges find the one that won. An owner that is shutting down is waited for. A foreground `serve` that holds the lock is used as it is, whatever its version.
+ * bridges find the one that won. An owner that is shutting down is waited for. A foreground `serve` that holds the
+ * lock is used as it is, whatever its version.
  */
 export async function ensureDaemon(options: EnsureDaemonOptions): Promise<DaemonState> {
   const settings = { ...DAEMON_DEFAULTS, ...options.settings };
