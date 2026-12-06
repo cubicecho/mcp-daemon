@@ -20,14 +20,16 @@ MCP client B ─stdio─► bridge ─┼─ HTTP /mcp ─► daemon (the app's 
 MCP client C ─stdio─► bridge ─┘
 ```
 
-When the daemon crashes, stops or is upgraded, open sessions reconnect to the next one by themselves.
+When the daemon crashes, stops or is upgraded, open sessions reconnect to the next one by themselves. Clients of
+both protocol eras work: 2025-era clients, which open with `initialize`, and 2026-07-28 clients, which don't.
 
 ## Install
 
 ```bash
-npm install @cubicecho/mcp-daemon @modelcontextprotocol/sdk
+npm install @cubicecho/mcp-daemon @cubicecho/mcp-host zod
 ```
 
+npm installs the MCP SDK v2 (`@modelcontextprotocol/client` and `@modelcontextprotocol/server`) with them, as peers.
 Node 22.18 or later, ESM only. Windows is untested.
 
 ## Quick start
@@ -37,8 +39,7 @@ Save this as `server.mjs`. Its store is a number in memory, which every session 
 ```js
 import { createServer } from 'node:http';
 import path from 'node:path';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { createMcpHttpHandler, createMcpServer } from '@cubicecho/mcp-host';
 import { defaultStateDir, runCli } from '@cubicecho/mcp-daemon';
 
 const VERSION = '1.0.0';
@@ -49,27 +50,32 @@ const dataDirOf = (values) => path.resolve(String(values['data-dir'] ?? 'data'))
 // Runs in the one process that owns the store: open the store here, not at the top of the file.
 async function startServer({ host, port, bridgeToken }) {
   let count = 0;
+  const mcp = createMcpHttpHandler(
+    createMcpServer({
+      name: 'counter',
+      version: VERSION,
+      register(server) {
+        server.registerTool('count', { description: 'Counts up.' }, () => {
+          count += 1;
+          return { content: [{ type: 'text', text: `${count} (pid ${process.pid})` }] };
+        });
+      },
+    }),
+  );
 
   const server = createServer(async (request, response) => {
     if (request.headers.authorization !== `Bearer ${bridgeToken}`) {
       response.writeHead(401).end();
       return;
     }
-    const mcp = new McpServer({ name: 'counter', version: VERSION });
-    mcp.registerTool('count', { description: 'Counts up.' }, () => {
-      count += 1;
-      return { content: [{ type: 'text', text: `${count} (pid ${process.pid})` }] };
-    });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    response.on('close', () => mcp.close());
-    await mcp.connect(transport);
-    await transport.handleRequest(request, response);
+    await mcp(request, response);
   });
   await new Promise((resolve) => server.listen(port ?? 3000, host ?? '127.0.0.1', resolve));
 
   return {
     port: server.address().port,
     close: async () => {
+      await mcp.close();
       server.close();
       server.closeAllConnections();
     },

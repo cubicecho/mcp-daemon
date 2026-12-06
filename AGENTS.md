@@ -11,7 +11,8 @@ library; the app's bin calls it.
 | `npm run check` | `check:biome`, then `check:types` |
 | `npm run check:biome` | biome, writing its fixes; CI runs `npx biome ci .`, which writes none |
 | `npm run check:types` | `tsc --noEmit` over src and tests |
-| `npm test` | vitest, one pass; `tests/` spawns `tests/fixtures/echo-app.ts` as real processes |
+| `npm test` | vitest, one pass; `tests/` spawns `tests/fixtures/echo-app.ts` as real processes, with clients of both eras |
+| `npm test -- --testTimeout=60000` | the same where starting a process is slow, such as a checkout on a network share |
 | `npm run build` | emits `dist/` |
 | `npm run llms` | writes `llms.txt` from `_agents/docs/` and the exports; gitignored |
 | `npm run docs:check` | page sizes, links, the README pointer, and what ships; run `llms` first |
@@ -21,7 +22,7 @@ emits nothing; `tsconfig.build.json` is the only config that emits.
 
 ## Stack
 
-Node >= 22.18, ESM only, strict TypeScript, Biome, Vitest. `@modelcontextprotocol/sdk` is a peer dependency.
+Node >= 22.18, ESM only, strict TypeScript, Biome, Vitest. The MCP SDK v2 (`@modelcontextprotocol/client` and `server`) is a peer dependency.
 
 ## Layout
 
@@ -30,7 +31,7 @@ Node >= 22.18, ESM only, strict TypeScript, Biome, Vitest. `@modelcontextprotoco
 | `src/index.ts` | what is exported, and the only file that re-exports |
 | `src/cli.ts` | parsing the command and dispatching |
 | `src/daemon.ts` | running the server, and finding, starting and stopping the daemon |
-| `src/bridge.ts` | stdio to streamable HTTP, messages passed unchanged, reconnecting when the server goes |
+| `src/bridge.ts` | stdio to streamable HTTP, messages passed unchanged, reconnecting when the server goes; the client's era (2025 `initialize` or 2026-07-28) decides what carries over |
 | `src/messages.ts` | reading JSON-RPC messages, as far as reconnecting needs |
 | `src/process.ts` | telling a process from a later one with its pid |
 | `src/state.ts` | the state dir: lock, state file, where it is |

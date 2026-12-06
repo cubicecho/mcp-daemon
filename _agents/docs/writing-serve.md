@@ -1,6 +1,6 @@
 # Writing serve
 
-What the app's `serve` function is given, what it must do, and a version with MCP sessions so that server notifications reach the client.
+What the app's `serve` function is given, what it must do, and how to tell clients that something changed.
 
 `serve(options, values)` starts the app's HTTP server. It runs in `serve` mode and in the daemon, never in a stdio bridge. `values` are the parsed flags, the app's own included.
 
@@ -21,55 +21,42 @@ It must:
 
 No health route is needed. Any HTTP answer, a 401 or 404 included, counts as up. The MCP endpoint is `/mcp`; an app that has it elsewhere gives `endpoint: (values) => '/other/mcp'`, or `settings: { mcpPath: '/other/mcp' }` when no flag picks it.
 
-## With sessions
+## Telling clients what changed
 
-The bin in [Install](01-install.md) is stateless: one MCP server per request, so nothing can be sent to the client outside an answer. To send notifications, such as `list_changed` or resource updates, keep a transport per session. The bridge holds the session's SSE stream open and passes notifications on.
+`@cubicecho/mcp-host` serves without sessions. A 2026-07-28 client opens `subscriptions/listen` streams, which the bridge passes through and holds open, and the app announces changes on them with the handler's `notify`:
 
 ```ts
-import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { RunningServer, ServeOptions } from '@cubicecho/mcp-daemon';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { createMcpHttpHandler, createMcpServer } from '@cubicecho/mcp-host';
 
-function buildMcpServer(): McpServer {
-  const mcp = new McpServer({ name: 'notes', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });
-  mcp.registerTool('ping', { description: 'Answers pong.' }, () => ({ content: [{ type: 'text', text: 'pong' }] }));
-  return mcp;
-}
+const factory = createMcpServer({
+  name: 'notes',
+  version: '1.0.0',
+  capabilities: { tools: { listChanged: true } },
+  register(server) {
+    server.registerTool('ping', { description: 'Answers pong.' }, () => ({ content: [{ type: 'text', text: 'pong' }] }));
+  },
+});
 
 export async function startServer({ host, port, bridgeToken }: ServeOptions): Promise<RunningServer> {
-  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const mcp = createMcpHttpHandler(factory);
   const server = createServer(async (request, response) => {
     if (request.headers.authorization !== `Bearer ${bridgeToken}`) {
       response.writeHead(401).end();
       return;
     }
-    const sessionId = request.headers['mcp-session-id'];
-    const known = typeof sessionId === 'string' ? sessions.get(sessionId) : undefined;
-    if (known !== undefined) {
-      await known.handleRequest(request, response);
-      return;
-    }
-    if (sessionId !== undefined) {
-      // 404, not 400: it tells the bridge to start a new session.
-      response.writeHead(404).end();
-      return;
-    }
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: randomUUID,
-      onsessioninitialized: (id) => void sessions.set(id, transport),
-    });
-    transport.onclose = () => void sessions.delete(transport.sessionId ?? '');
-    await buildMcpServer().connect(transport);
-    await transport.handleRequest(request, response);
+    await mcp(request, response);
   });
   await new Promise<void>((resolve) => server.listen(port ?? 3000, host ?? '127.0.0.1', resolve));
+  // When the tool list changes, call mcp.notify.toolsChanged(); promptsChanged(), resourcesChanged() and
+  // resourceUpdated(uri) work the same way.
 
   return {
     port: (server.address() as AddressInfo).port,
     close: async () => {
+      await mcp.close();
       server.close();
       server.closeAllConnections();
       // Close the store here.
@@ -77,3 +64,5 @@ export async function startServer({ host, port, bridgeToken }: ServeOptions): Pr
   };
 }
 ```
+
+A 2025-era client is served statelessly, so nothing reaches it outside an answer. An app that must push notifications to 2025-era clients keeps a session for them: it routes with `isLegacyRequest` in front of a handler built with `legacy: 'reject'` (see mcp-host's install page), answers 404 to an unknown `mcp-session-id` so that the bridge starts a new session, and the bridge holds that session's SSE stream open.

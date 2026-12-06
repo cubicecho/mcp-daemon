@@ -4,12 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import {
-  ResourceUpdatedNotificationSchema,
-  ToolListChangedNotificationSchema,
-} from '@modelcontextprotocol/sdk/types.js';
+import { MODERN_PROTOCOL_VERSION, ProtocolEra } from '@cubicecho/mcp-host';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DAEMON_DEFAULTS, readState, statePaths } from '../src/index.ts';
 import { isAlive } from './helpers.ts';
@@ -30,9 +27,21 @@ const SOCKETS_CLOSED_MS = 100;
 let stateDir: string;
 let clients: Client[];
 
-/** Connects a client to the echo app's stdio mode. */
-async function connect(version = '1.0.0', prepare: (client: Client) => void = () => {}): Promise<Client> {
-  const client = new Client({ name: 'test', version: '1.0.0' });
+/**
+ * Connects a client to the echo app's stdio mode.
+ *
+ * @param era - Pinned to 2026-07-28, or the 2025-era handshake.
+ * @param [version] - The echo app's version.
+ * @param [prepare] - Runs before connecting, to set notification handlers.
+ * @returns The connected client.
+ */
+async function connect(
+  era: ProtocolEra,
+  version = '1.0.0',
+  prepare: (client: Client) => void = () => {},
+): Promise<Client> {
+  const mode = era === ProtocolEra.Modern ? { pin: MODERN_PROTOCOL_VERSION } : 'legacy';
+  const client = new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } });
   prepare(client);
   await client.connect(
     new StdioClientTransport({
@@ -82,9 +91,9 @@ afterEach(async () => {
   await rm(stateDir, { recursive: true, force: true });
 });
 
-describe('a session whose daemon is gone', () => {
+describe.each([ProtocolEra.Legacy, ProtocolEra.Modern])('a %s session whose daemon is gone', (era) => {
   it('goes on with a new daemon after a crash, every parallel call included', async () => {
-    const client = await connect();
+    const client = await connect(era);
     const before = await call(client);
     await crash();
     const after = await Promise.all([call(client), call(client), call(client), call(client)]);
@@ -94,21 +103,21 @@ describe('a session whose daemon is gone', () => {
   });
 
   it('brings every session of a crashed daemon to the same new one', async () => {
-    const sessions = await Promise.all([connect(), connect(), connect(), connect()]);
+    const sessions = await Promise.all([connect(era), connect(era), connect(era), connect(era)]);
     await crash();
     const answers = await Promise.all(sessions.map((client) => call(client)));
     expect(new Set(answers.map((answer) => answer.pid)).size).toBe(1);
   });
 
   it('goes on after the daemon is stopped', async () => {
-    const client = await connect();
+    const client = await connect(era);
     const before = await call(client);
     await stop();
     expect((await call(client)).pid).not.toBe(before.pid);
   });
 
   it('goes on when a call arrives while the daemon is shutting down', async () => {
-    const client = await connect();
+    const client = await connect(era);
     const before = await call(client);
     const stopping = stop();
     await sleep(UNDER_WAY_MS / 2);
@@ -119,7 +128,7 @@ describe('a session whose daemon is gone', () => {
   });
 
   it('answers a tool call that was under way with an error, and does not repeat it', async () => {
-    const client = await connect();
+    const client = await connect(era);
     const slow = expect(call(client, 'slow')).rejects.toThrow('may or may not have taken effect');
     await sleep(UNDER_WAY_MS);
     await crash();
@@ -128,7 +137,7 @@ describe('a session whose daemon is gone', () => {
   });
 
   it('repeats a read that was under way', async () => {
-    const client = await connect();
+    const client = await connect(era);
     const before = await daemonPid();
     const reading = client.getPrompt({ name: 'slow' });
     await sleep(UNDER_WAY_MS);
@@ -139,23 +148,27 @@ describe('a session whose daemon is gone', () => {
   });
 
   it('leaves a stopped daemon stopped until there is something to send', async () => {
-    const client = await connect();
+    const client = await connect(era);
+    // A pinned client's connect settles before its bridge has started, and a starting bridge starts the daemon.
+    await call(client);
     await stop();
     await sleep(IDLE_MS);
     expect(await daemonPid()).toBeUndefined();
     expect(await call(client)).toHaveProperty('pid');
   });
+});
 
+describe('a legacy session whose daemon is gone', () => {
   it('picks up a new daemon while idle: subscriptions repeated, lists and resources to be fetched again', async () => {
     const onTools = vi.fn();
     const onResource = vi.fn();
-    const first = await connect('1.0.0', (client) => {
-      client.setNotificationHandler(ToolListChangedNotificationSchema, onTools);
-      client.setNotificationHandler(ResourceUpdatedNotificationSchema, ({ params }) => onResource(params.uri));
+    const first = await connect(ProtocolEra.Legacy, '1.0.0', (client) => {
+      client.setNotificationHandler('notifications/tools/list_changed', onTools);
+      client.setNotificationHandler('notifications/resources/updated', ({ params }) => onResource(params.uri));
     });
     await first.subscribeResource({ uri: 'echo://one' });
     await crash();
-    const second = await connect();
+    const second = await connect(ProtocolEra.Legacy);
     await vi.waitFor(() => expect(onResource).toHaveBeenCalledWith('echo://one'), RECONNECT_MS);
     expect(onTools).toHaveBeenCalled();
     expect(await call(first, 'subscriptions')).toEqual(['echo://one']);
@@ -163,11 +176,31 @@ describe('a session whose daemon is gone', () => {
   });
 });
 
-describe('an upgrade under a running session', () => {
+describe('a modern session whose daemon is gone', () => {
+  it('opens its change stream again on the new daemon, which it waits for rather than starts', async () => {
+    const onTools = vi.fn();
+    const first = await connect(ProtocolEra.Modern, '1.0.0', (client) => {
+      client.setNotificationHandler('notifications/tools/list_changed', onTools);
+    });
+    await first.listen({ toolsListChanged: true });
+    const crashed = await daemonPid();
+    await crash();
+    await sleep(IDLE_MS);
+    // A crash leaves the state file behind: the pid in it is still the dead one, so nothing was started.
+    expect(await daemonPid()).toBe(crashed);
+    const second = await connect(ProtocolEra.Modern);
+    await vi.waitFor(async () => {
+      await call(second, 'touch');
+      expect(onTools).toHaveBeenCalled();
+    }, RECONNECT_MS);
+  });
+});
+
+describe.each([ProtocolEra.Legacy, ProtocolEra.Modern])('an upgrade under a running %s session', (era) => {
   it('moves the old session to the new daemon, which neither then replaces', async () => {
-    const old = await connect('1.0.0');
+    const old = await connect(era, '1.0.0');
     await call(old);
-    const upgraded = await connect('2.0.0');
+    const upgraded = await connect(era, '2.0.0');
     const now = await call(upgraded);
     expect(now.version).toBe('2.0.0');
     await sleep(IDLE_MS);
@@ -187,7 +220,7 @@ describe('starting the daemon', () => {
   });
 
   it('keeps one owner when many start on a crashed daemon’s lock', async () => {
-    await connect();
+    await connect(ProtocolEra.Legacy);
     const dead = (await daemonPid()) ?? 0;
     await crash();
     await Promise.all(clients.splice(0).map((client) => client.close()));
