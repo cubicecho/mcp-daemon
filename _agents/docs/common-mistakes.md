@@ -87,7 +87,7 @@ Daemons are compared by `version` alone, so after a rebuild with the same versio
 
 ## Not accepting the bridge token
 
-The daemon starts and counts as healthy, since a 401 is an answer, and then every session fails on `initialize`. Accept `Authorization: Bearer <bridgeToken>` before the app's own auth, as in [Writing serve](writing-serve.md).
+The daemon starts and counts as healthy, since a 401 is an answer, and then every session fails on its first request. Accept `Authorization: Bearer <bridgeToken>` before the app's own auth, as in [Writing serve](writing-serve.md).
 
 ## Returning the port that was asked for
 
@@ -132,4 +132,4 @@ With `serve --host ::` or `--host ::1`, the URL in the state file has no bracket
 
 ## Answering 400 to an unknown session
 
-After a restart behind `--url`, a bridge sends the old session id. With a 400 every later request fails until the client restarts; with a 404 the bridge starts a new session.
+An app that keeps sessions for 2025-era clients: after a restart behind `--url`, a bridge sends the old session id. With a 400 every later request fails until the client restarts; with a 404 the bridge starts a new session.

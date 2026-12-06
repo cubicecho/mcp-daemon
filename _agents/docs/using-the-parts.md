@@ -17,8 +17,7 @@ A script or another server on the same machine can use the daemon directly, with
 ```ts
 import path from 'node:path';
 import { defaultStateDir, ensureDaemon, statePaths } from '@cubicecho/mcp-daemon';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 const dataDir = path.resolve('data');
 const state = await ensureDaemon({
