@@ -33,7 +33,9 @@ Node >= 22.18, ESM only, strict TypeScript, Biome, Vitest. The MCP SDK v2 (`@mod
 | `src/daemon.ts` | running the server, and finding, starting and stopping the daemon |
 | `src/bridge.ts` | stdio to streamable HTTP, messages passed unchanged, reconnecting when the server goes; the client's era (2025 `initialize` or 2026-07-28) decides what carries over |
 | `src/messages.ts` | reading JSON-RPC messages, as far as reconnecting needs |
+| `src/process.ts` | telling a process from a later one with its pid |
 | `src/state.ts` | the state dir: lock, state file, where it is |
+| `src/version.ts` | semver precedence |
 | `src/defaults.ts` | timeouts and paths |
 | `tests/` | one file per concern; `fixtures/echo-app.ts` is an app's bin |
 | `_agents/docs/` | pages for agents using the package; they ship with it |
@@ -57,6 +59,9 @@ Node >= 22.18, ESM only, strict TypeScript, Biome, Vitest. The MCP SDK v2 (`@mod
 
 - Send a `tools/call` again once the server may have taken it.
 - Take a lock outside `acquireLock`, or remove another's outside `removeDeadLock`: two owners means a corrupt store.
+- Start the server without `acquireLockInEpoch`, or look for an owner to stop before `endEpoch`: a start could outlive
+  the stop.
+- Signal a process that `presenceOf` does not say is `Running`.
 - Commit `llms.txt` or `_agents/docs/exports/`, or edit the version or `CHANGELOG.md`; releases write those.
 - Add `Co-Authored-By` trailers or other AI attribution.
 

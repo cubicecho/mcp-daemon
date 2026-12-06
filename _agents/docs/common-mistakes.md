@@ -5,7 +5,7 @@ Mistakes that type-check and mostly fail silently, each with what happens and th
 - [Opening the store outside serve](#opening-the-store-outside-serve)
 - [A relative path as the state dir's key](#a-relative-path-as-the-state-dirs-key)
 - [A flag that picks the store but not the state dir](#a-flag-that-picks-the-store-but-not-the-state-dir)
-- [XDG_STATE_HOME in the shell only](#xdg_state_home-in-the-shell-only)
+- [Sharing a store between users or machines](#sharing-a-store-between-users-or-machines)
 - [Changing environment variables while a daemon runs](#changing-environment-variables-while-a-daemon-runs)
 - [Rebuilding without a new version](#rebuilding-without-a-new-version)
 - [Not accepting the bridge token](#not-accepting-the-bridge-token)
@@ -15,8 +15,6 @@ Mistakes that type-check and mostly fail silently, each with what happens and th
 - [runCli as a subcommand of a larger bin](#runcli-as-a-subcommand-of-a-larger-bin)
 - [App flags named like the package's](#app-flags-named-like-the-packages)
 - [Dropping the exit code](#dropping-the-exit-code)
-- [Moving the endpoint with settings](#moving-the-endpoint-with-settings)
-- [Serving on an IPv6 address](#serving-on-an-ipv6-address)
 - [Answering 400 to an unknown session](#answering-400-to-an-unknown-session)
 
 ## Opening the store outside serve
@@ -60,22 +58,9 @@ export function stateDir(values: AppValues): string {
 }
 ```
 
-## XDG_STATE_HOME in the shell only
+## Sharing a store between users or machines
 
-MCP clients often start a server with a reduced environment; the SDK's `StdioClientTransport` passes on `HOME` and `PATH` but not `XDG_STATE_HOME`. A daemon started from a shell that sets it then has another state dir, and two daemons open one store. Where that can happen, build the path yourself instead:
-
-```ts
-import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
-import path from 'node:path';
-
-export function stateDirOf(dataDir: string): string {
-  const hash = createHash('sha256').update(path.resolve(dataDir)).digest('hex');
-  return path.join(homedir(), '.local', 'state', 'notes', hash);
-}
-```
-
-The state dir is also per user and per machine, so it doesn't protect a store that two users or two machines open.
+The state dir is per user and per machine, so nothing keeps two users or two machines from opening one store. Run one server for it and bridge to that with `--url`.
 
 ## Changing environment variables while a daemon runs
 
@@ -121,14 +106,6 @@ With `runCli(app, process.argv.slice(3))` behind `my-app mcp`, the bridge spawns
 ## Dropping the exit code
 
 `await runCli(app)` without `process.exit` exits 0 for `daemon status` when nothing runs. Pass the code on: `process.exit(await runCli(app))`.
-
-## Moving the endpoint with settings
-
-`settings: { mcpPath: '/x' }` type-checks, and bridges still call `/mcp`. Give `endpoint: () => '/x'`.
-
-## Serving on an IPv6 address
-
-With `serve --host ::` or `--host ::1`, the URL in the state file has no brackets, so sessions can't reach the server and time out. Use `--host 0.0.0.0` or `127.0.0.1`.
 
 ## Answering 400 to an unknown session
 

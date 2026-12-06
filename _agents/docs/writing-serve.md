@@ -7,7 +7,7 @@ What the app's `serve` function is given, what it must do, and how to tell clien
 | Option | In `serve` mode | In the daemon |
 | --- | --- | --- |
 | `mode` | `'serve'` | `'daemon'` |
-| `host` | `--host`, or `undefined` for the app to choose | `'127.0.0.1'` |
+| `host` | `--host`, or `undefined` for the app to choose | The `daemonHost` setting, `'127.0.0.1'` |
 | `port` | `--port`, or `undefined` for the app to choose | `0`, any free port |
 | `bridgeToken` | A new random token for this run | The same |
 
@@ -19,7 +19,7 @@ It must:
 - Resolve once it listens, with the port it took and a `close()` that ends open connections. The state file is written when it resolves, and a bridge waits for that.
 - Reject to report a failed start. The bridge that started the daemon then fails with the end of the daemon's log.
 
-No health route is needed. Any HTTP answer, a 401 or 404 included, counts as up. The MCP endpoint is `/mcp`; an app that has it elsewhere gives `endpoint: (values) => '/other/mcp'`.
+No health route is needed. Any HTTP answer, a 401 or 404 included, counts as up. The MCP endpoint is `/mcp`; an app that has it elsewhere gives `endpoint: (values) => '/other/mcp'`, or `settings: { mcpPath: '/other/mcp' }` when no flag picks it.
 
 ## Telling clients what changed
 
