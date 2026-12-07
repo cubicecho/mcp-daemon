@@ -201,6 +201,19 @@ describe("the app's flags", () => {
   });
 });
 
+describe('--key', () => {
+  it('takes a key that starts with a dash, as a random one may', async () => {
+    const parsed = await bin(['--url', 'http://127.0.0.1:1/mcp', '--key', '-Ab3', '--help']);
+    expect(parsed.code, parsed.stderr).toBe(0);
+  });
+
+  it('still refuses a flag where its value should be', async () => {
+    const parsed = await bin(['--url', '--key', 'secret', '--help']);
+    expect(parsed.code).not.toBe(0);
+    expect(parsed.stderr).toContain('--url');
+  });
+});
+
 describe.each([ProtocolEra.Legacy, ProtocolEra.Modern])("the app's settings, %s client", (era) => {
   it('move the endpoint', async () => {
     const client = await stdioClient(era, { ECHO_APP_SETTINGS: '{"mcpPath":"/other"}', ECHO_APP_PATH: '/other' });
