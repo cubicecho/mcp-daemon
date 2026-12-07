@@ -211,6 +211,41 @@ function parsePort(value: AppValues[string]): number | undefined {
   return port;
 }
 
+/** Ends the options: what follows is positional. */
+const END_OF_OPTIONS = '--';
+
+/**
+ * Joins each string option to its value (`--key -Ab3` becomes `--key=-Ab3`), so a value that starts with a dash, as a
+ * random key may, is read as the value. A value that is itself one of the options is left alone, so a forgotten value
+ * is still refused.
+ *
+ * @param argv - The arguments.
+ * @param options - The options they are parsed against.
+ * @returns The arguments, with those values joined.
+ */
+function withJoinedValues(argv: readonly string[], options: ParseArgsOptionsConfig): string[] {
+  const names = new Set(Object.keys(options).map((name) => `--${name}`));
+  const takesValue = (arg: string) => names.has(arg) && options[arg.slice(2)]?.type === 'string';
+  const isOption = (arg: string) => names.has(arg.split('=')[0] ?? arg);
+  const joined: string[] = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] ?? '';
+    if (arg === END_OF_OPTIONS) {
+      joined.push(...argv.slice(index));
+      break;
+    }
+    const value = argv[index + 1];
+    const shouldJoin = takesValue(arg) && value !== undefined && isOption(value) === false;
+    if (shouldJoin) {
+      joined.push(`${arg}=${value}`);
+      index += 1;
+      continue;
+    }
+    joined.push(arg);
+  }
+  return joined;
+}
+
 /**
  * Runs the bin: picks the mode from the command and runs it.
  *
@@ -219,9 +254,10 @@ function parsePort(value: AppValues[string]): number | undefined {
  * @returns The exit code.
  */
 export async function runCli(app: McpCliApp, argv: string[] = process.argv.slice(2)): Promise<number> {
+  const options: ParseArgsOptionsConfig = { ...app.options, ...OWN_OPTIONS };
   const { values, positionals } = parseArgs({
-    args: argv,
-    options: { ...app.options, ...OWN_OPTIONS },
+    args: withJoinedValues(argv, options),
+    options,
     allowPositionals: true,
   });
   const [command = Command.Stdio, subcommand] = positionals;
