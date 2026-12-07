@@ -54,7 +54,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.12",
     "@cubicecho/agent-docs": "^0.2.2",
-    "@cubicecho/mcp-host": "^1.0.0",
+    "@cubicecho/mcp-host": "^1.3.0",
     "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
