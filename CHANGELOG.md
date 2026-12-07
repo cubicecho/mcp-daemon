@@ -1,3 +1,10 @@
+## [0.4.1](https://github.com/cubicecho/mcp-daemon/compare/v0.4.0...v0.4.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* take a --key that starts with a dash ([844fe9c](https://github.com/cubicecho/mcp-daemon/commit/844fe9cdb0072ff93fb3b52ff68c25c0937af1a1))
+
 # [0.4.0](https://github.com/cubicecho/mcp-daemon/compare/v0.3.0...v0.4.0) (2026-12-06)
 
 
